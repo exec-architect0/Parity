@@ -564,11 +564,20 @@ public:
         // which is the 1.0 density it has always used. Render resolution is a
         // separate setting and now follows the monitor, so the UI is sharp
         // without pretending the machine is a handheld device.
+        // Desktop layout: one dp is one pixel. CORDIAL_TEXT_DPI is a temporary
+        // diagnostic knob for the glyph raster path only: it changes xdpi/ydpi
+        // without touching density or PlatformParams.dpiScale, so the UI keeps
+        // its scale while text raster moves up or down.
+        float text_dpi = 96.0f;
+        if (const char* value = std::getenv("CORDIAL_TEXT_DPI")) {
+            float parsed = std::strtof(value, nullptr);
+            if (parsed >= 24.0f && parsed <= 384.0f) text_dpi = parsed;
+        }
         p->density = 1.0f;
         p->scaledDensity = 1.0f;
         p->densityDpi = 160;
-        p->xdpi = 96.0f;
-        p->ydpi = 96.0f;
+        p->xdpi = text_dpi;
+        p->ydpi = text_dpi;
         to_jni(env, p);
         return p;
     }
