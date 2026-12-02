@@ -185,6 +185,8 @@ Look a channel up in [`docs/analysis/flog-channel-shapes.tsv`](https://github.co
 
 ## If the interface looks coarse
 
+On Wayland the engine surface now uses the GDK scale factor: a 1600x922 window on a 2x output renders a 3200x1844 buffer and sends `wl_surface.set_buffer_scale(2)`, so text and thumbnails are sharp at the same on-screen UI size. `dpiScale` is raised with the buffer scale for the same reason — the engine uses one number for both its render target and its dp layout, and without the matching density the UI lays out at 3200x1844 and reads as 2x zoomed out. `CORDIAL_BUFFER_SCALE=off` restores the old logical-sized buffer; an explicit `CORDIAL_DPI_SCALE` overrides the automatic compensation.
+
 The interface is laid out for a low-density phone: render resolution is 720p and `dpiScale` is 1.0. For a direct `cordial-run` launch, raise both:
 
 ```bash
