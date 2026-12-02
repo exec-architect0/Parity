@@ -1496,6 +1496,16 @@ fn configured_buffer_scale(host: &cordial_shell::host_window::HostWindow, compos
         );
         return 1;
     }
+    if wanted > 1 && std::env::var_os("CORDIAL_DPI_SCALE").is_none() {
+        // The engine renders into the physical swapchain and uses one number
+        // for both its render target and its dp layout. Without a matching
+        // density it lays out for 3200x1844 and the compositor then scales
+        // that down to the 1600x922 window: the UI reads as 2x zoomed out.
+        // dpiScale is read at the app-bridge boundary, after this window is
+        // opened, so setting it here reaches the same cold start. An explicit
+        // CORDIAL_DPI_SCALE still wins for calibration.
+        std::env::set_var("CORDIAL_DPI_SCALE", wanted.to_string());
+    }
     wanted
 }
 
@@ -7233,10 +7243,16 @@ extern "C" fn native_window_from_surface(_env: *mut c_void, _surface: *mut c_voi
 extern "C" fn native_window_acquire(_window: *mut c_void) {}
 extern "C" fn native_window_release(_window: *mut c_void) {}
 extern "C" fn native_window_get_width(window: *mut c_void) -> i32 {
-    as_window(window).map_or(0, |w| w.buffer_size().0)
+    // The engine calls this immediately before `eglCreateWindowSurface` and
+    // derives its layout from the answer. The physical buffer is installed at
+    // `wl_egl_window_create`/`resize` and in the Vulkan current extent, so the
+    // size reported here must stay logical: returning the physical size laid
+    // the UI out for 3200x1844 and the compositor then scaled it down to the
+    // 1600x922 window, which read as a 2x zoom-out.
+    as_window(window).map_or(0, |w| w.geometry().0)
 }
 extern "C" fn native_window_get_height(window: *mut c_void) -> i32 {
-    as_window(window).map_or(0, |w| w.buffer_size().1)
+    as_window(window).map_or(0, |w| w.geometry().1)
 }
 extern "C" fn native_window_get_format(window: *mut c_void) -> i32 {
     as_window(window).map_or(0, |w| w.geometry().2)
