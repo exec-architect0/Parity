@@ -2347,7 +2347,7 @@ extern "C" fn vk_get_physical_device_surface_capabilities_khr(
         && caps.current_extent.height == VK_WHOLE_SIZE_UNDEFINED_EXTENT
     {
         if let Some(w) = crate::android::wayland::current() {
-            let (width, height, _) = w.geometry();
+            let (width, height) = w.buffer_size();
             // TEMPORARY INSTRUMENTATION -- not for commit. `CORDIAL_INSTR=1`.
             // This is the extent the swapchain is actually built from. If it
             // disagrees with the window after a fullscreen toggle, the content

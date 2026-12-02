@@ -6,7 +6,7 @@
 //! engine reads on startup. No value is logged, including on failure.
 
 use cordial_shell::profile;
-use cordial_shell::secrets::{self, Kind, Store};
+use cordial_shell::secrets::{self, Kind};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -18,19 +18,23 @@ pub struct CookieRecord {
     pub value: String,
 }
 
-/// Whether this Cordial profile already has a stored Roblox session.
-///
-/// Both backends are checked rather than the configured one: an explicit
-/// keyring machine can still have a plaintext file waiting to be adopted, and
-/// asking would add a D-Bus round trip to a decision that only needs a name.
+/// Whether this Cordial profile already has a stored Roblox session in the
+/// store the child will actually read. Checking both backends made the launcher
+/// say "signed in" while `--profile` loaded a different one; a plaintext file
+/// left behind by a logout also passed a cookie-only check after the engine
+/// had erased the identity.
 pub fn has_saved_session(target: &str) -> bool {
     let Ok(dir) = profile::dir(target) else {
         return false;
     };
-    [Store::File, Store::Keyring].iter().any(|store| {
-        secrets::load(*store, &dir, Kind::Cookies)
-            .is_some_and(|jar| jar.contains(".ROBLOSECURITY="))
-    })
+    let store = secrets::configured(&dir.join("cookies"));
+    let cookie = secrets::load(store, &dir, Kind::Cookies)
+        .is_some_and(|jar| jar.contains(".ROBLOSECURITY="));
+    let identity = secrets::load(store, &dir, Kind::Identity)
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|v| v.get("username").and_then(|s| s.as_str()).map(str::to_string))
+        .is_some_and(|name| !name.is_empty());
+    cookie && identity
 }
 
 fn escape(value: &str) -> String {
@@ -101,13 +105,12 @@ pub fn save_session(cookies: &[CookieRecord], target: &str) -> Result<(), String
     .to_string();
 
     let dir = profile::dir(target)?;
-    // Default `auto` gives a plaintext file precedence over an older keyring
-    // value; explicit keyring mode still gets its copy.
-    let _ = secrets::save(Store::Keyring, &dir, Kind::Cookies, &jar);
-    secrets::save(Store::File, &dir, Kind::Cookies, &jar)
+    // Write to exactly the store the client will read. Writing both made a
+    // keyring-only launcher look signed in from a file the child ignored.
+    let store = secrets::configured(&dir.join("cookies"));
+    secrets::save(store, &dir, Kind::Cookies, &jar)
         .map_err(|e| format!("could not save cookies: {e}"))?;
-    let _ = secrets::save(Store::Keyring, &dir, Kind::Identity, &identity);
-    secrets::save(Store::File, &dir, Kind::Identity, &identity)
+    secrets::save(store, &dir, Kind::Identity, &identity)
         .map_err(|e| format!("could not save identity: {e}"))?;
     Ok(())
 }

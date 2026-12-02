@@ -1117,6 +1117,10 @@ pub struct WaylandWindow {
     // `compositor` itself is read again, in `set_engine_stacking`, to build
     // the opaque region sent in the same commit as the restack.
     compositor: *mut c_void,
+    /// `wl_surface.set_buffer_scale` value used for the engine surface. 1 is
+    /// the historical behaviour: a logical-sized buffer stretched by a scaled
+    /// parent, which softens every pixel. `CORDIAL_BUFFER_SCALE` controls it.
+    buffer_scale: i32,
     #[allow(dead_code)]
     subcompositor: *mut c_void,
     surface: *mut c_void,
@@ -1473,6 +1477,28 @@ fn attach_touch_stand_in(
     TouchStandIn(stand_in)
 }
 
+/// `CORDIAL_BUFFER_SCALE=off|auto|N`. `auto` uses the realized GDK surface's
+/// scale factor, which is the only honest source when a window spans outputs.
+fn configured_buffer_scale(host: &cordial_shell::host_window::HostWindow, compositor_ver: u32) -> i32 {
+    let raw = std::env::var("CORDIAL_BUFFER_SCALE").unwrap_or_default();
+    let wanted = if raw == "off" {
+        1
+    } else if raw.is_empty() || raw == "auto" {
+        host.window().surface().map(|s| s.scale_factor()).unwrap_or(1)
+    } else {
+        raw.parse::<i32>().unwrap_or(1)
+    }
+    .clamp(1, 4);
+    if wanted > 1 && compositor_ver < 3 {
+        eprintln!(
+            "[android] wayland: CORDIAL_BUFFER_SCALE={wanted} needs wl_surface v3 but the compositor offers v{}; using 1",
+            compositor_ver
+        );
+        return 1;
+    }
+    wanted
+}
+
 pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWindow, String> {
     if let Some(w) = WINDOW.get() {
         return Ok(w);
@@ -1649,7 +1675,19 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
             compositor_ver
         );
     }
-    let compositor = bind(compositor_name, 1, compositor_ver, unsafe { &*wl.compositor_interface }, "wl_compositor");
+    let buffer_scale = configured_buffer_scale(&host, compositor_ver);
+    let surface_version = if buffer_scale > 1 { 3 } else { 1 };
+    eprintln!(
+        "[android] wayland: buffer_scale={buffer_scale}, compositor v{compositor_ver}, surface v{surface_version}, logical {}x{}",
+        cw, ch
+    );
+    let compositor = bind(
+        compositor_name,
+        surface_version,
+        compositor_ver,
+        unsafe { &*wl.compositor_interface },
+        "wl_compositor",
+    );
     if compositor.is_null() {
         return Err("binding wl_compositor failed".into());
     }
@@ -1713,7 +1751,7 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
             compositor,
             WL_COMPOSITOR_CREATE_SURFACE,
             wl.surface_interface,
-            1,
+            surface_version,
             0,
             std::ptr::null_mut::<c_void>(),
         )
@@ -1721,11 +1759,20 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
     if surface.is_null() {
         return Err("wl_compositor.create_surface failed".into());
     }
-    if std::env::var_os("CORDIAL_PROBE_BUFFER_SCALE").is_some() {
-        eprintln!("[probe] engine surface created at wl_surface v1; buffer_scale never sent");
-        // Proof only: do not send the request. A v1 proxy cannot accept it, and
-        // sending it here would change the picture before we have measured it.
-        let _ = WL_SURFACE_SET_BUFFER_SCALE;
+    if buffer_scale > 1 {
+        // wl_surface.set_buffer_scale(i), double-buffered with the first
+        // commit. The buffer must be larger by this factor; that is done in
+        // `buffer_size()` for EGL, Vulkan and ANativeWindow callers.
+        unsafe {
+            (wl.marshal_flags)(
+                surface,
+                WL_SURFACE_SET_BUFFER_SCALE,
+                std::ptr::null(),
+                (wl.get_version)(surface),
+                0,
+                buffer_scale,
+            );
+        }
     }
     let touch_stand_in = attach_touch_stand_in(&wl, &host, surface);
     let subsurface = unsafe {
@@ -1937,6 +1984,7 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
         host: HostWindowCell(host),
         _touch_stand_in: touch_stand_in,
         compositor,
+        buffer_scale,
         subcompositor,
         surface,
         subsurface,
@@ -2154,7 +2202,8 @@ impl WaylandWindow {
             // SAFETY: `egl_win` was created by `wl_egl_window_create` and is
             // still live (never destroyed for the process's lifetime, same
             // as everything else in this single-window runtime).
-            unsafe { (egl.resize)(egl_win, width, height, 0, 0) };
+            let (bw, bh) = (width * self.buffer_scale, height * self.buffer_scale);
+            unsafe { (egl.resize)(egl_win, bw, bh, 0, 0) };
         }
         let handle = self.active_handle.load(Ordering::Relaxed);
         if instr_on() {
@@ -2826,6 +2875,18 @@ impl WaylandWindow {
     }
 
     fn sync_text_overlay(&self) {
+        // A browser window sits in the same GTK toplevel. Its own inputs must
+        // not be covered by Cordial's editor for an engine TextBox, which can
+        // remain "focused" underneath and keeps producing fallback geometry.
+        if self.open_web_view_dialogs.load(Ordering::SeqCst) > 0 {
+            if self.text_overlay_visible.swap(false, Ordering::SeqCst) {
+                *self.text_overlay_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *LAST_EDITOR_RECT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                self.host.0.set_text_overlay(None);
+                self.reconcile_stacking();
+            }
+            return;
+        }
         let Some(_which) = cordial_linker_sys::game_activity::focused_textbox() else {
             if self.text_overlay_visible.swap(false, Ordering::SeqCst) {
                 *self.text_overlay_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -3275,6 +3336,13 @@ impl WaylandWindow {
         (g.width, g.height, g.format)
     }
 
+    /// Buffer-facing size. Logical `geometry()` still drives layout, position
+    /// and input; only EGL, Vulkan and ANativeWindow get this size.
+    pub fn buffer_size(&self) -> (i32, i32) {
+        let (w, h, _) = self.geometry();
+        (w * self.buffer_scale, h * self.buffer_scale)
+    }
+
     /// The `adw::Window` `HostWindowCell` wraps.
     ///
     /// Two callers were both blocked on this and neither invented a second
@@ -3318,7 +3386,7 @@ impl WaylandWindow {
             return Some(*slot);
         }
         let egl = self.egl.as_ref()?;
-        let (w, h, _) = self.geometry();
+        let (w, h) = self.buffer_size();
         // SAFETY: `self.surface` is a live `wl_surface` proxy on this
         // connection; `wl_egl_window_create` is documented to accept it
         // directly.
@@ -7165,10 +7233,10 @@ extern "C" fn native_window_from_surface(_env: *mut c_void, _surface: *mut c_voi
 extern "C" fn native_window_acquire(_window: *mut c_void) {}
 extern "C" fn native_window_release(_window: *mut c_void) {}
 extern "C" fn native_window_get_width(window: *mut c_void) -> i32 {
-    as_window(window).map_or(0, |w| w.geometry().0)
+    as_window(window).map_or(0, |w| w.buffer_size().0)
 }
 extern "C" fn native_window_get_height(window: *mut c_void) -> i32 {
-    as_window(window).map_or(0, |w| w.geometry().1)
+    as_window(window).map_or(0, |w| w.buffer_size().1)
 }
 extern "C" fn native_window_get_format(window: *mut c_void) -> i32 {
     as_window(window).map_or(0, |w| w.geometry().2)
