@@ -212,7 +212,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, 
 use std::sync::{Mutex, OnceLock};
 
 use libadwaita as adw;
-use gtk4::prelude::GtkWindowExt;
+use gtk4::prelude::{GtkWindowExt, NativeExt, SurfaceExt};
 
 // ------------------------------------------------------------- wire layout
 //
@@ -538,6 +538,10 @@ const WL_COMPOSITOR_CREATE_SURFACE: u32 = 0;
 const WL_COMPOSITOR_CREATE_REGION: u32 = 1;
 const WL_POINTER_SET_CURSOR: u32 = 0;
 const WL_SURFACE_COMMIT: u32 = 6;
+// Core Wayland request 8, `wl_surface.set_buffer_scale(i)`, available since
+// wl_surface version 3. Proof-only for now: we log what the compositor claims
+// and what GTK reports before ever sending it.
+const WL_SURFACE_SET_BUFFER_SCALE: u32 = 8;
 /// `wl_surface.set_opaque_region`. Sent by Cordial directly, not through GDK --
 /// see `set_engine_stacking`.
 const WL_SURFACE_SET_OPAQUE_REGION: u32 = 4;
@@ -1535,6 +1539,13 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
     }
     let (cx, cy, cw, ch) =
         host.content_rect().ok_or_else(|| "GTK's window has no content allocation".to_string())?;
+    if std::env::var_os("CORDIAL_PROBE_BUFFER_SCALE").is_some() {
+        let scale = host.window().surface().map(|s| s.scale_factor()).unwrap_or(0);
+        eprintln!(
+            "[probe] logical content {}x{}, GDK scale {}, physical buffer would be {}x{}",
+            cw, ch, scale, cw * scale.max(1), ch * scale.max(1)
+        );
+    }
 
     // ---- registry: walk every global, remembering the ones this backend
     // needs, then roundtrip so the walk is known to be complete before
@@ -1632,6 +1643,12 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
     // what the compositor actually advertised. Binding a global GTK has also
     // bound is ordinary — a global may be bound any number of times, and the
     // resulting objects are independent.
+    if std::env::var_os("CORDIAL_PROBE_BUFFER_SCALE").is_some() {
+        eprintln!(
+            "[probe] compositor advertises wl_compositor v{}, wl_surface buffer_scale needs v3",
+            compositor_ver
+        );
+    }
     let compositor = bind(compositor_name, 1, compositor_ver, unsafe { &*wl.compositor_interface }, "wl_compositor");
     if compositor.is_null() {
         return Err("binding wl_compositor failed".into());
@@ -1703,6 +1720,12 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
     };
     if surface.is_null() {
         return Err("wl_compositor.create_surface failed".into());
+    }
+    if std::env::var_os("CORDIAL_PROBE_BUFFER_SCALE").is_some() {
+        eprintln!("[probe] engine surface created at wl_surface v1; buffer_scale never sent");
+        // Proof only: do not send the request. A v1 proxy cannot accept it, and
+        // sending it here would change the picture before we have measured it.
+        let _ = WL_SURFACE_SET_BUFFER_SCALE;
     }
     let touch_stand_in = attach_touch_stand_in(&wl, &host, surface);
     let subsurface = unsafe {
