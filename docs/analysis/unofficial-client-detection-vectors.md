@@ -1,34 +1,52 @@
-# Unofficial-client detection vectors found in code
+# Detection vectors that actually say "unofficial client"
 
-This is a record of signals with **code evidence**, not a list of theories. "Server" means the signal is sent to a Roblox/Google endpoint or the client contains a server-authored verdict string for it. "Local" means the client checks it without an observed network transmission. Confidence is about the evidence, not about whether a given ban wave used the signal.
+This list is deliberately narrow. It excludes signals that only say "unusual device" (custom ROM, emulator, root, missing Play Integrity) because those also fire on legitimate devices. Only two categories qualify:
 
-Read `docs/analysis/macos-runtime.md` and `docs/HANDOVER.md` for the public-policy and investigation history behind several entries.
+- **A** — a singular signal that directly says the client is third-party.
+- **B** — a co-sent combination whose specific shape implies a third-party client.
 
-## Signals with code evidence
+No proven **B** combination was found.
 
-| Signal | Evidence | Scope | Confidence |
-|---|---|---|---|
-| Google Play Integrity / Standard & Express integrity tokens | APK dex strings: `IntegrityTokenRequest`, `StandardIntegrityTokenRequest`, `requestIntegrityToken`, `warmUpIntegrityToken`, `getPlayIntegrityProjectId`, `getPlayIntegrityUrl`, `PlayIntegrityApiData`, `BIND_INTEGRITY_SERVICE`, `BIND_EXPRESS_INTEGRITY_SERVICE`, `IntegrityTokenResponse`. Native bridge exports in `libroblox.so`: `Java_com_roblox_engine_jni_meta_NativeMetaInterface_getDeviceAttestationToken`, `Java_com_roblox_universalapp_account_JNIAccountProtocol_getGetIntegrityTokenMethodName`, `getDeviceIntegrityAvailableMethodName`. Live waydroid trace records token requests and Finsky attestation records (`docs/traces/waydroid-roblox-startup.log.gz:429,437,853,1080,1083,1202,1227,1409-1410`; `docs/HANDOVER.md:633-638`). Token minted by Google; Roblox verifies server-side. | Server | High that it exists and that Cordial cannot mint it (Java/Play Store layer is not run). |
-| Remote attestation disconnect reasons | `libroblox.so`: `DisconnectRemoteAttestationFailureGeneral`, `DisconnectRemoteAttestationFailureBootValidation`, `DisconnectRemoteAttestationFailureOsOutOfDate`, `DisconnectRemoteAttestationFailureTimeout`, `DisconnectRemoteAttestationFailureUnsupported`, `DisconnectRemoteAttestationGeneralFailure`, `DisconnectRemoteAttestationOSOutOfDate`, `DisconnectRemoteAttestationTimeout`, `DisconnectRemoteAttestationUnsupported`, `RemoteAttestationDebugLog`, `QuestDeviceAttestationTimeoutMs`. These are server-authored disconnect reasons the client maps. | Server -> client | High that an attestation outcome can end a session. |
-| Android emulator kick | `libroblox.so`: `AndroidEmulatorKick`, `DisconnectAndroidEmulatorKick`. Public policy recorded at `docs/analysis/macos-runtime.md:272-276` (“players detected on an emulator are kicked”). | Server -> client | High that the verdict exists; detection mechanism unknown. |
-| Player integrity / `IntegrityCheckedProcessor` | `libroblox.so`: `IntegrityCheckedProcessor`, `[DFLog::IntegrityCheckedProcessor] onRemoteEventFromClient: player integrity for processor: {} userId: {} is untrusted, ignoring entry`, `player trusted, direct add`, `player integrity ... is unknown, allowing due to override`, `IntegrityStatus`, `ClientIntegrity`, `kIntegrityCheckedProcessorAllCounters`. Server sends per-player integrity state; client gates entries from untrusted players. | Server -> client | High that the trust system is real; not proven to be the unofficial-client verdict. |
-| Sign-in bot challenge (PerimeterX/HUMAN) | A fresh password login returned HTTP 403 with body “Incorrect username or password” while the real verdict was challenge-required; the challenge page sent `challengePageLoaded`/`Parsed`/`Initialized`/`Displayed` and no integrity token (`docs/adr/ADR-066-sign-in-starts-inside-the-client.md:8,31-33`). Live getIntegrityToken requests are recorded in the waydroid trace. | Server | High as a server challenge; the webkit login path obtains browser-issued trust instead. |
-| `RBXEventTrackerV2` / BrowserTrackerId device cookie | Endpoint `/browser-tracker-api/device/initialize` in both `libroblox.so` and APK dex; engine string `BrowserTrackerIdRequest: No RBXEventTrackerV2 in cookie.` (`docs/analysis/flag-init.md:1319-1336`, `webview-surface.md:255-260`). Minted in WebViewCookieHandler during a real browser sign-in; standalone GET is 404 and POST is 500 (`flag-init.md:1354-1386`). | Server (cookie) | High that the check and endpoint exist; low as a discriminator — mocktail logs failure and still plays (`flag-init.md:1630-1633`). |
-| User-Agent / platform strings | Engine builds a Roblox User-Agent and a `getPlatformName()` answer (`native/init_params.cpp:149-169,353-486`; `docs/analysis/platform-identity.md`). roblox.com branches page behavior on UA (`webview-surface.md:556-571`). | Server (HTTP header) | High that the server sees it; no evidence it is a ban signal. |
-| WebAuthn / passkey attestation | APK dex: `AuthenticatorAttestationResponse`, `attestationObject`, `setAttestationChallenge`, WebAuthn attestation JSON keys. WebKitGTK in Cordial has no WebAuthn (`webview-surface.md:419-508`). | Server | High that the API exists; unknown whether absence is scored as suspicious. |
-| Persona device-integrity verification | APK dex: `/api/internal/verify/v1/current-inquiry-session/verify-device-integrity`, `VerifyDeviceIntegrityRequest`, `PlayIntegrityHelper`, `verifyDeviceIntegrity`. | Server | Real endpoint, but tied to identity verification, not ordinary gameplay. |
+## A1 — `Cordial` channel token in the HTTP User-Agent
 
-## Ruled out by code or measurement
+**Evidence**
+- Default profile UA contains `Cordial RobloxApp/<version> (GlobalDist; Cordial)` (`native/init_params.cpp:452-455`).
+- `roblox-app` / Quest UA contains `RobloxApp/<version>(GlobalDist; Cordial)` (`init_params.cpp:483`).
+- `build_user_agent()` feeds `InitParams.userAgent`, which goes on the wire, not into local logs (`init_params.cpp:1846-1862`).
+- Native-bridge challenge windows also keep the `Cordial` channel (`crates/cordial-runtime/src/webview.rs:676`, `:693-695`; `crates/cordial-shell/src/webview.rs:574-575`).
+- Real Android client sends `GooglePlayStore RobloxApp/... (GlobalDist; GooglePlayStore)` (`crates/cordial-runtime/tests/user_agent.rs:24-33`, `docs/traces/README.md:95`).
+- The token is not in Roblox's own `libroblox.so` or dex strings; it originates solely from Cordial.
 
-- **App signature / installer source**: engine never asks for `getPackageCodePath`, `sourceDir`, `getApplicationInfo`, or a real `getInstallerPackageName` over JNI (`docs/HANDOVER.md:1032-1037`; `crates/cordial-runtime/src/unimplemented.rs:104-109,264-277`). Cordial's own signature pin only verifies Roblox's APK before it is loaded.
-- **Flag signature**: `signatureSize: 0` on both Cordial and Sober; no gate on a signature Cordial fails to supply (`docs/analysis/flag-init.md:2002-2013`).
-- **304 disconnect**: explicitly retracted as a load-time integrity check (`docs/HANDOVER.md:735-743,792-982`).
-- **`onFlagsFailed`**: a local engine gate, not a server verdict (`docs/analysis/flag-init.md:676-717,2184-2207`).
-- **Cordial's “Official build” stamp**: a report hint; a fork can set it and nothing behaves differently (`docs/doctor.md:30`).
-- **`x-csrf-token`**: appears only in a log-redaction unit test (`crates/cordial-shell/src/log_export/tests.rs:25`).
-- **`DEVICE_ID`**: only flag names and unrelated Vulkan local fields; no observed identifier sent.
-- **MangoHud/vkBasalt injection**: known risk in Sober discussions (`ADR-041:105-111`), not an observed Cordial signal.
+**Scope:** Server — HTTP header on engine and WebKit requests.
+
+**Confidence:** High that it is sent and is a direct third-party-client marker. Caveat: the `android-tablet` arm keeps `GooglePlayStore` tokens and only names the device `Cordial`, so it is weaker there.
+
+## A2 — `FFlagUserLaunchedWithBloxstrap = True`
+
+**Evidence**
+- Games read it with `UserSettings():IsUserFeatureEnabled("UserLaunchedWithBloxstrap")` (`crates/cordial-runtime/src/flags.rs:447-452`).
+- It is injected by the launcher, not a Roblox engine flag; default `True` (`flags.rs:454-459,472-479,488`).
+- Bloxstrap's RPC test place displayed `YES` only after Cordial set it (`docs/fastflags.md:92,115`; `docs/releases/v0.13.1.md:179-185`).
+- Not present in 2.748.0.1527 binary/dex strings, confirming injection.
+
+**Scope:** Client → game Lua. **No observed transmission to a Roblox server.**
+
+**Confidence:** High that it says "third-party launcher" and is read by a game; medium against "passed to Roblox servers". Included because it is the clearest direct marker in the code.
+
+## B — combinations: none proven
+
+No source, doc, or binary/dex evidence shows a co-sent combination that uniquely implies a third-party client. Examined and rejected:
+- `x-client-channel-name` / `Roblox-Channel-Name`: Cordial passes `production`, matching the real client (`crates/cordial-runtime/src/bin/load.rs:3380-3390`; `docs/analysis/flag-init.md:1298`).
+- Windows platform name + Android binary + `Cordial` device fields + no attestation: no verified behavioural difference (`docs/analysis/platform-identity.md:16-22,275-294`).
+
+## Demoted: not third-party-client signals
+
+- Google Play Integrity, remote attestation verdicts, Android emulator kick, player-integrity trust — device/emulator state, also broken on custom ROMs.
+- Sign-in bot challenge — automation/bot verdict, not client category.
+- `RBXEventTrackerV2` / BrowserTrackerId — device cookie; mocktail fails it and still plays (`docs/analysis/flag-init.md:1630-1633`).
+- WebAuthn / Persona device integrity — identity verification.
+- `DeviceParams`/`DeviceProfile` `Cordial` fields, `CordialFrameRateLimit`, update-service `Cordial/<version>` UA — unusual-device labels or non-Roblox endpoints.
 
 ## Limits
 
-No server code was read. Several entries are server-authored *verdict strings* in the client, which prove the verdict exists but not which signals caused it. Attestation token contents and server weighting remain unobserved. Any claim that a specific signal caused a specific ban needs a throwaway-account control run.
+No server code was read. A1 is the only marker with direct evidence of reaching a Roblox endpoint. A2 is game-local. Neither is proven to have caused a ban; that needs a throwaway-account control run.
