@@ -1497,13 +1497,14 @@ fn configured_buffer_scale(host: &cordial_shell::host_window::HostWindow, compos
         return 1;
     }
     if wanted > 1 && std::env::var_os("CORDIAL_DPI_SCALE").is_none() {
-        // The engine renders into the physical swapchain and uses one number
-        // for both its render target and its dp layout. Without a matching
-        // density it lays out for 3200x1844 and the compositor then scales
-        // that down to the 1600x922 window: the UI reads as 2x zoomed out.
-        // dpiScale is read at the app-bridge boundary, after this window is
-        // opened, so setting it here reaches the same cold start. An explicit
-        // CORDIAL_DPI_SCALE still wins for calibration.
+        // Fallback for callers that never went through
+        // `configure_display_defaults` -- the examples and probes. The engine
+        // reads density once, inside `initializeNativeCode`, which is *before*
+        // this window exists, so on the real launch path the density has
+        // already been settled from the monitor and this does nothing. It is
+        // kept because a runtime opened without `cordial-run`'s preamble would
+        // otherwise lay out at density 1.0 for a buffer twice the size of its
+        // window.
         std::env::set_var("CORDIAL_DPI_SCALE", wanted.to_string());
     }
     wanted

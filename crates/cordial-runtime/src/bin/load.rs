@@ -1113,10 +1113,12 @@ extern "C" fn run_bootstrap() {
     }
 }
 
-/// Derive the two display defaults from the monitor GDK reports, not from a
-/// number tuned on one machine. Both are only applied when the caller has not
-/// named a value; an explicit `CORDIAL_RESOLUTION` or `CORDIAL_DPI_SCALE`
-/// always wins.
+/// Derive the display defaults from the monitor GDK reports, not from a number
+/// tuned on one machine: render resolution, and the density that keeps the UI
+/// the same physical size at whatever buffer scale the window ends up using.
+/// Both are only applied when the caller has not named a value; an explicit
+/// `CORDIAL_RESOLUTION`, `CORDIAL_DPI_SCALE` or `CORDIAL_BUFFER_SCALE` always
+/// wins.
 fn configure_display_defaults() {
     let _ = gtk4::init();
     let Some(display) = gtk4::gdk::Display::default() else { return };
@@ -1140,9 +1142,27 @@ fn configure_display_defaults() {
         std::env::set_var("CORDIAL_RESOLUTION", format!("{w}x{h}"));
     }
 
-    // UI density stays at 1.0: desktop scaling with one dp per pixel. Only
-    // render resolution follows the monitor. An explicit CORDIAL_DPI_SCALE is
-    // still honoured by init_params.cpp for a control run.
+    // UI density follows the buffer scale, and it has to be settled *here*
+    // rather than when the window opens. The engine reads `DisplayMetrics`
+    // exactly once, inside `initializeNativeCode`, which runs before the
+    // window exists (docs/NEXT.md measured this); setting the variable at
+    // window-open time left the engine at density 1.0 for a buffer twice the
+    // window's size, so every dp-sized thing came out half as large on screen
+    // while the image stayed sharp. Density is the number that makes a dp
+    // cover the same physical distance at any buffer scale, so it is the
+    // difference between "sharp and half size" and "sharp and the size it
+    // always was".
+    if std::env::var_os("CORDIAL_DPI_SCALE").is_none() {
+        let scale = match std::env::var("CORDIAL_BUFFER_SCALE").unwrap_or_default().as_str() {
+            "off" => 1,
+            "" | "auto" => monitor.scale_factor(),
+            other => other.parse::<i32>().unwrap_or(monitor.scale_factor()),
+        }
+        .clamp(1, 4);
+        if scale > 1 {
+            std::env::set_var("CORDIAL_DPI_SCALE", scale.to_string());
+        }
+    }
 }
 
 fn requested_resolution() -> (u32, u32) {
