@@ -6090,6 +6090,19 @@ resizing issue" — worse in the everyday case and no better in the case it was
 for. `CORDIAL_DPI_SCALE` remains what it was, an override that changes
 `PlatformParams.dpiScale` only.
 
+**Corrected 2026-12-03: density *is* the fix for UI size at native resolution,
+and the earlier attempt failed because it arrived too late.** The engine renders
+at 2x on a 2x output, which makes every dp-sized thing half the size it was
+unless density moves with it. Setting `CORDIAL_DPI_SCALE` where the window
+opens is after the engine has read `DisplayMetrics` (see the ordering note
+below), so the run described above raised `PlatformParams.dpiScale` — the field
+that was measured to change nothing — and never moved density at all. Setting it
+in `configure_display_defaults`, which runs before `initializeNativeCode`, gives
+a sharp interface at the size it always had: `CORDIAL_BUFFER_SCALE=auto` with
+density 2, screenshot 3200x1844, UI the same size as the 1600x922
+`CORDIAL_BUFFER_SCALE=off` control and no longer soft. Reflow on resize is a
+separate behaviour and this does not address it.
+
 **The engine reads its density exactly once, and a resize does not make it read
 again.** Measured, not inferred: with a counter on every `DisplayMetrics`
 construction, one 46-second run printed
