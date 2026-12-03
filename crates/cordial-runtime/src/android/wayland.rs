@@ -1121,6 +1121,11 @@ pub struct WaylandWindow {
     /// the historical behaviour: a logical-sized buffer stretched by a scaled
     /// parent, which softens every pixel. `CORDIAL_BUFFER_SCALE` controls it.
     buffer_scale: i32,
+    /// How much smaller the size reported to the engine is than GTK's logical
+    /// window. The compositor already divides the physical buffer by
+    /// `buffer_scale`; without a matching layout division the UI occupies half
+    /// the window it did before native rendering. Defaults to `buffer_scale`.
+    ui_scale: i32,
     #[allow(dead_code)]
     subcompositor: *mut c_void,
     surface: *mut c_void,
@@ -1479,7 +1484,7 @@ fn attach_touch_stand_in(
 
 /// `CORDIAL_BUFFER_SCALE=off|auto|N`. `auto` uses the realized GDK surface's
 /// scale factor, which is the only honest source when a window spans outputs.
-fn configured_buffer_scale(host: &cordial_shell::host_window::HostWindow, compositor_ver: u32) -> i32 {
+fn configured_buffer_scale(host: &cordial_shell::host_window::HostWindow, compositor_ver: u32) -> (i32, i32) {
     let raw = std::env::var("CORDIAL_BUFFER_SCALE").unwrap_or_default();
     let wanted = if raw == "off" {
         1
@@ -1494,7 +1499,7 @@ fn configured_buffer_scale(host: &cordial_shell::host_window::HostWindow, compos
             "[android] wayland: CORDIAL_BUFFER_SCALE={wanted} needs wl_surface v3 but the compositor offers v{}; using 1",
             compositor_ver
         );
-        return 1;
+        return (1, 1);
     }
     if wanted > 1 && std::env::var_os("CORDIAL_DPI_SCALE").is_none() {
         // The engine renders into the physical swapchain and uses one number
@@ -1506,7 +1511,12 @@ fn configured_buffer_scale(host: &cordial_shell::host_window::HostWindow, compos
         // CORDIAL_DPI_SCALE still wins for calibration.
         std::env::set_var("CORDIAL_DPI_SCALE", wanted.to_string());
     }
-    wanted
+    let ui = std::env::var("CORDIAL_UI_SCALE")
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok())
+        .unwrap_or(wanted)
+        .clamp(1, 4);
+    (wanted, ui)
 }
 
 pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWindow, String> {
@@ -1685,10 +1695,10 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
             compositor_ver
         );
     }
-    let buffer_scale = configured_buffer_scale(&host, compositor_ver);
+    let (buffer_scale, ui_scale) = configured_buffer_scale(&host, compositor_ver);
     let surface_version = if buffer_scale > 1 { 3 } else { 1 };
     eprintln!(
-        "[android] wayland: buffer_scale={buffer_scale}, compositor v{compositor_ver}, surface v{surface_version}, logical {}x{}",
+        "[android] wayland: buffer_scale={buffer_scale}, ui_scale={ui_scale}, compositor v{compositor_ver}, surface v{surface_version}, logical {}x{}",
         cw, ch
     );
     let compositor = bind(
@@ -1995,6 +2005,7 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
         _touch_stand_in: touch_stand_in,
         compositor,
         buffer_scale,
+        ui_scale,
         subcompositor,
         surface,
         subsurface,
@@ -2011,7 +2022,11 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
         lock_requested_at: Mutex::new(None),
         lock_inactive_since: Mutex::new(None),
         conn_fd,
-        buffers: Mutex::new(Geometry { width: cw, height: ch, format: super::window::WINDOW_FORMAT_RGBA_8888 }),
+        buffers: Mutex::new(Geometry {
+            width: (cw / ui_scale).max(1),
+            height: (ch / ui_scale).max(1),
+            format: super::window::WINDOW_FORMAT_RGBA_8888,
+        }),
         placed_at: Mutex::new((cx, cy)),
         egl_window: Mutex::new(std::ptr::null_mut()),
         xkb: Mutex::new(None),
@@ -2176,9 +2191,16 @@ impl WaylandWindow {
             }
             return;
         }
+        // GTK reports the window in logical pixels. The engine is told a
+        // smaller layout so its UI keeps the on-screen size it had before
+        // native rendering; the physical buffer is rebuilt from that below.
+        let (lw, lh) = (
+            (width / self.ui_scale).max(1),
+            (height / self.ui_scale).max(1),
+        );
         let format = {
             let mut g = self.buffers.lock().unwrap_or_else(|e| e.into_inner());
-            if g.width == width && g.height == height {
+            if g.width == lw && g.height == lh {
                 if instr_on() {
                     eprintln!(
                         "[instr] apply_resize(early-return) already {}x{}; geometry() stays stale",
@@ -2193,8 +2215,8 @@ impl WaylandWindow {
                     g.width, g.height
                 );
             }
-            g.width = width;
-            g.height = height;
+            g.width = lw;
+            g.height = lh;
             g.format
         };
         // `config::set_screen` is otherwise only called once, right after the
@@ -2206,21 +2228,21 @@ impl WaylandWindow {
         // fix. Deliberately before the EGL resize, matching `load.rs`'s own
         // ordering of "tell the engine what the screen is" before "hand it
         // the surface".
-        super::config::set_screen(width, height);
+        super::config::set_screen(lw, lh);
         let egl_win = *self.egl_window.lock().unwrap_or_else(|e| e.into_inner());
         if let (Some(egl), false) = (&self.egl, egl_win.is_null()) {
             // SAFETY: `egl_win` was created by `wl_egl_window_create` and is
             // still live (never destroyed for the process's lifetime, same
             // as everything else in this single-window runtime).
-            let (bw, bh) = (width * self.buffer_scale, height * self.buffer_scale);
+            let (bw, bh) = self.buffer_size();
             unsafe { (egl.resize)(egl_win, bw, bh, 0, 0) };
         }
         let handle = self.active_handle.load(Ordering::Relaxed);
         if instr_on() {
-            eprintln!("[instr] surface_resized -> {width}x{height}");
+            eprintln!("[instr] surface_resized -> {lw}x{lh}");
         }
         if handle != 0 {
-            if let Err(e) = cordial_linker_sys::game_activity::surface_resized(handle, format, width, height) {
+            if let Err(e) = cordial_linker_sys::game_activity::surface_resized(handle, format, lw, lh) {
                 super::trace(format_args!("wayland: surface resize failed: {e}"));
             }
         }
@@ -3346,11 +3368,13 @@ impl WaylandWindow {
         (g.width, g.height, g.format)
     }
 
-    /// Buffer-facing size. Logical `geometry()` still drives layout, position
-    /// and input; only EGL, Vulkan and ANativeWindow get this size.
+    /// Buffer-facing size. `geometry()` is the engine's layout size (GTK's
+    /// logical size divided by `ui_scale`); the physical buffer adds both the
+    /// compositor scale and that layout division back.
     pub fn buffer_size(&self) -> (i32, i32) {
         let (w, h, _) = self.geometry();
-        (w * self.buffer_scale, h * self.buffer_scale)
+        let scale = self.buffer_scale * self.ui_scale;
+        (w * scale, h * scale)
     }
 
     /// The `adw::Window` `HostWindowCell` wraps.
@@ -3469,7 +3493,15 @@ impl WaylandWindow {
         (w as f32 / 2.0, h as f32 / 2.0)
     }
 
+    /// Wayland positions arrive in GTK logical pixels; the engine lays out in
+    /// `geometry()`, which is those pixels divided by `ui_scale`.
+    fn to_layout(&self, x: f32, y: f32) -> (f32, f32) {
+        let s = self.ui_scale as f32;
+        (x / s, y / s)
+    }
+
     fn dispatch_pointer_motion(&self, x: f32, y: f32) {
+        let (x, y) = self.to_layout(x, y);
         self.set_pointer_position(x, y);
         let handle = self.active_handle.load(Ordering::Relaxed);
         let buttons = self.pointer_buttons.load(Ordering::Relaxed);
@@ -4102,11 +4134,12 @@ unsafe extern "C" fn touch_down(
         );
     }
     let (cw, ch, _) = w.geometry();
+    let (tx, ty) = w.to_layout(fixed_to_f32(x), fixed_to_f32(y));
     super::input::touch_down(
         w.active_handle.load(Ordering::Relaxed),
         id as i64,
-        fixed_to_f32(x),
-        fixed_to_f32(y),
+        tx,
+        ty,
         (cw, ch),
         w.now_ms(),
     );
@@ -4143,11 +4176,12 @@ unsafe extern "C" fn touch_motion(
         );
     }
     let (cw, ch, _) = w.geometry();
+    let (tx, ty) = w.to_layout(fixed_to_f32(x), fixed_to_f32(y));
     super::input::touch_motion(
         w.active_handle.load(Ordering::Relaxed),
         id as i64,
-        fixed_to_f32(x),
-        fixed_to_f32(y),
+        tx,
+        ty,
         (cw, ch),
         w.now_ms(),
     );
@@ -5003,6 +5037,7 @@ impl WaylandWindow {
     /// held still. If a captured camera turns out not to turn, this is the
     /// first thing to doubt and `CORDIAL_TRACE_MOUSE=1` prints every argument.
     fn dispatch_relative_motion(&self, dx: f32, dy: f32) {
+        let (dx, dy) = self.to_layout(dx, dy);
         let (x, y) = self.pointer_position();
         // Deliberately not also `deliver_mouse`. AGDK's touch path carries an
         // absolute position and nothing else; while the pointer is locked that
