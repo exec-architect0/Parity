@@ -538,6 +538,31 @@ extern "C" size_t cordial_base_url(char* buf, size_t n) {
 
 namespace cordial {
 
+/// `CORDIAL_DPI_SCALE`: how many physical pixels the engine is drawing per
+/// logical pixel of the window it is in.
+///
+/// 1.0 for an ordinary window. 2.0 when the engine is handed a 2x buffer for a
+/// window the compositor shows at half that — see `configured_buffer_scale` in
+/// `crates/cordial-runtime/src/android/wayland.rs`, which sets this to the
+/// buffer scale before the engine starts so the two cannot disagree by default.
+///
+/// Two consumers, and only one of them was load-bearing. `DisplayMetrics.density`
+/// below is the number the engine turns into dp and therefore into its UI size;
+/// `PlatformParams.dpiScale` is read — measured — but changing it from 2 to 3
+/// moved nothing, which is what sent this to density in the first place.
+float display_density() {
+    const char* value = std::getenv("CORDIAL_DPI_SCALE");
+    if (!value || !*value) return 1.0f;
+    float parsed = std::strtof(value, nullptr);
+    if (parsed <= 0.0f || parsed > 8.0f) {
+        std::fprintf(stderr,
+                     "[android] CORDIAL_DPI_SCALE=%s is not a scale between 0 and 8;"
+                     " using 1.0\n", value);
+        return 1.0f;
+    }
+    return parsed;
+}
+
 /// `android.util.DisplayMetrics`
 ///
 /// The engine asks the Activity for these and reads `density` off the result.
@@ -545,6 +570,14 @@ namespace cordial {
 /// roughly 96 dpi is therefore *below* 1.0, not above it, and reporting a
 /// phone's 2.5-3.0 here would make the client lay itself out for a screen held
 /// at arm's length.
+///
+/// **Density is the lever this was looking for.** Rendering at native
+/// resolution means the engine is told it has a 3200x1844 screen for a window
+/// the compositor shows at 1600x922; at density 1.0 the UI it lays out is
+/// sharp and half the size it used to be, because dp sizes did not move while
+/// the pixel count doubled. Reporting the pixel ratio here is what makes one dp
+/// cover the same physical distance again, which is the one thing neither
+/// `buffer_scale` nor `PlatformParams.dpiScale` could do on its own.
 class DisplayMetrics : public Object {
 public:
     jfloat density = 1.0f;
@@ -559,23 +592,20 @@ public:
         auto p = std::make_shared<DisplayMetrics>();
         p->widthPixels = width;
         p->heightPixels = height;
-        // Desktop scaling, not phone scaling. Roblox lays out in dp against a
-        // 160 dpi baseline; a desktop window wants one dp to be one pixel,
-        // which is the 1.0 density it has always used. Render resolution is a
-        // separate setting and now follows the monitor, so the UI is sharp
-        // without pretending the machine is a handheld device.
-        // Desktop layout: one dp is one pixel. CORDIAL_TEXT_DPI is a temporary
-        // diagnostic knob for the glyph raster path only: it changes xdpi/ydpi
-        // without touching density or PlatformParams.dpiScale, so the UI keeps
-        // its scale while text raster moves up or down.
+        // Desktop scaling, not phone scaling: this is the pixel ratio, not a
+        // claim about how far away the panel is. At 1.0 one dp is one pixel,
+        // which is the density every build before native rendering used.
+        // CORDIAL_TEXT_DPI stays a separate diagnostic knob for the glyph
+        // raster path only -- it moves xdpi/ydpi and leaves density alone.
+        const float density = cordial::display_density();
         float text_dpi = 96.0f;
         if (const char* value = std::getenv("CORDIAL_TEXT_DPI")) {
             float parsed = std::strtof(value, nullptr);
             if (parsed >= 24.0f && parsed <= 384.0f) text_dpi = parsed;
         }
-        p->density = 1.0f;
-        p->scaledDensity = 1.0f;
-        p->densityDpi = 160;
+        p->density = density;
+        p->scaledDensity = density;
+        p->densityDpi = static_cast<jint>(160.0f * density + 0.5f);
         p->xdpi = text_dpi;
         p->ydpi = text_dpi;
         to_jni(env, p);
@@ -721,12 +751,16 @@ public:
         auto p = std::make_shared<Configuration>();
         p->touchscreen =
             cordial::host_has_touchscreen() ? kTouchscreenFinger : kTouchscreenNoTouch;
-        // density is 1.0 at 160 dpi, so dp and px are the same number. Stated
-        // rather than multiplied by 1 so the relationship survives a future
-        // change to DisplayMetrics::densityDpi — if that moves, this must too.
-        p->screenWidthDp = width;
-        p->screenHeightDp = height;
-        p->smallestScreenWidthDp = width < height ? width : height;
+        // Density is the same pixel ratio `DisplayMetrics` reports, so dp is
+        // pixels divided by it. At 1.0 this is the pixel count unchanged, which
+        // is what it used to hardcode; at 2.0 a 3200x1844 screen is 1600x922
+        // dp, matching the window the compositor actually shows.
+        const float density = cordial::display_density();
+        p->densityDpi = static_cast<jint>(160.0f * density + 0.5f);
+        p->screenWidthDp = static_cast<jint>(width / density);
+        p->screenHeightDp = static_cast<jint>(height / density);
+        p->smallestScreenWidthDp =
+            static_cast<jint>((width < height ? width : height) / density);
         p->orientation = width >= height ? kOrientationLandscape : kOrientationPortrait;
         to_jni(env, p);
         return p;
@@ -1744,21 +1778,11 @@ public:
         // is why the app shell looks coarse on a desktop panel. Overridable
         // because the right value depends on the display, and nothing here can
         // measure the display's physical size reliably.
-        {
-            const char* v = getenv("CORDIAL_DPI_SCALE");
-            float scale = 1.0f;
-            if (v && *v) {
-                float parsed = strtof(v, nullptr);
-                if (parsed > 0.0f && parsed <= 8.0f) {
-                    scale = parsed;
-                } else {
-                    fprintf(stderr,
-                            "[android] CORDIAL_DPI_SCALE=%s is not a scale between 0 and 8;"
-                            " using 1.0\n", v);
-                }
-            }
-            p->dpiScale = scale;
-        }
+        //
+        // Parsed by `cordial::display_density` rather than here, so this and
+        // `DisplayMetrics.density` cannot end up with two readings of one
+        // variable -- and so the "not a scale" warning is printed once.
+        p->dpiScale = cordial::display_density();
         // Physical size at roughly 96 DPI, which is what a desktop display is.
         // A phone's 400+ DPI here would make the engine scale its UI for a
         // screen held at arm's length.
