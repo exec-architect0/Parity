@@ -205,14 +205,16 @@ Look a channel up in [`docs/analysis/flog-channel-shapes.tsv`](https://github.co
 
 ## If the interface looks coarse
 
-On Wayland the engine surface now uses the GDK scale factor: a 1600x922 window on a 2x output renders a 3200x1844 buffer and sends `wl_surface.set_buffer_scale(2)`, so text and thumbnails are sharp at the same on-screen UI size. `dpiScale` is raised with the buffer scale for the same reason — the engine uses one number for both its render target and its dp layout, and without the matching density the UI lays out at 3200x1844 and reads as 2x zoomed out. `CORDIAL_BUFFER_SCALE=off` restores the old logical-sized buffer; an explicit `CORDIAL_DPI_SCALE` overrides the automatic compensation.
+On Wayland the engine surface uses the GDK scale factor: a 1600x922 window on a 2x output renders a 3200x1844 buffer and sends `wl_surface.set_buffer_scale(2)`, so text and thumbnails are sharp. The UI keeps its size because `DisplayMetrics.density` is set to that same factor — the engine lays out in dp, and without the matching density it lays out for a 3200x1844 screen, which reads as 2x zoomed out. `CORDIAL_BUFFER_SCALE=off` restores the old logical-sized buffer, and `CORDIAL_DPI_SCALE` overrides the density on its own (a value below the buffer scale makes the interface larger, above it smaller).
 
-The interface is laid out for a low-density phone: render resolution is 720p and `dpiScale` is 1.0. For a direct `cordial-run` launch, raise both:
+The interface is otherwise laid out for a low-density phone: render resolution defaults to 720p and density to 1.0. For a direct `cordial-run` launch:
 
 ```bash
 CORDIAL_MONITOR=1 CORDIAL_RESOLUTION=1920x1200 CORDIAL_DPI_SCALE=1.75 \
 cordial-run --lib-dir /path/to/lib/x86_64 --apk /path/to/base.apk \
   --host-libc --game-activity --run 30
 ```
+
+`CORDIAL_DPI_SCALE` moves the interface and the pointer mapping together, because both are in dp. `CORDIAL_RESOLUTION` only moves the render target.
 
 Roblox's graphics-quality flags (`DebugFRMQualityLevelOverride` and the MSAA overrides) change nothing here, because they govern 3D scenes and the signed-out landing page is a 2D interface.
