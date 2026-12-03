@@ -538,6 +538,11 @@ extern "C" size_t cordial_base_url(char* buf, size_t n) {
 
 namespace cordial {
 
+// Defined further down, beside the classes that use them, and declared here
+// because `DisplayMetrics::Register` asks the same question they answer.
+static bool trace_param_reads();
+static void note_param_read(const char* klass, const char* field);
+
 /// `CORDIAL_DPI_SCALE`: how many physical pixels the engine is drawing per
 /// logical pixel of the window it is in.
 ///
@@ -615,6 +620,32 @@ public:
     static void Register(ENV* env) {
         env->GetClass<DisplayMetrics>("android/util/DisplayMetrics");
         auto c = env->GetClass("android/util/DisplayMetrics");
+        if (trace_param_reads()) {
+            // Read-through hooks so `CORDIAL_TRACE_PARAM_READS=1` can say
+            // whether the engine consults these at all. That question is the
+            // reason this exists: density 1.0 against 2.0 changed nothing on
+            // screen, and "the engine never asked" and "it asked and ignored
+            // the answer" are different problems with different next steps.
+            // `widthPixels` is the control -- the engine certainly asks for the
+            // screen size, so if that does not fire either, the probe is broken.
+            c->HookInstanceGetterFunction(env, "density", [](Object* o) -> jfloat {
+                note_param_read("DisplayMetrics", "density");
+                return o ? static_cast<DisplayMetrics*>(o)->density : 1.0f;
+            });
+            c->HookInstanceGetterFunction(env, "densityDpi", [](Object* o) -> jint {
+                note_param_read("DisplayMetrics", "densityDpi");
+                return o ? static_cast<DisplayMetrics*>(o)->densityDpi : 160;
+            });
+            c->HookInstanceGetterFunction(env, "xdpi", [](Object* o) -> jfloat {
+                note_param_read("DisplayMetrics", "xdpi");
+                return o ? static_cast<DisplayMetrics*>(o)->xdpi : 96.0f;
+            });
+            c->HookInstanceGetterFunction(env, "widthPixels", [](Object* o) -> jint {
+                note_param_read("DisplayMetrics", "widthPixels");
+                return o ? static_cast<DisplayMetrics*>(o)->widthPixels : 0;
+            });
+            return;
+        }
 #define F(name) c->HookInstance(env, #name, &DisplayMetrics::name)
         F(density); F(scaledDensity); F(xdpi); F(ydpi); F(densityDpi);
         F(widthPixels); F(heightPixels);

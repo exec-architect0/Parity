@@ -3469,8 +3469,39 @@ impl WaylandWindow {
         (w as f32 / 2.0, h as f32 / 2.0)
     }
 
+    /// A canvas position in the engine's own pixels.
+    ///
+    /// Wayland reports pointer and touch positions in the surface's logical
+    /// coordinates, which are what the compositor places the surface by. The
+    /// engine does not know about `buffer_scale`: it hit-tests against the
+    /// buffer it draws into, which is `buffer_scale` times larger. Handed a
+    /// logical position unscaled it sees a cursor that can never leave the
+    /// top-left 1/`buffer_scale` of its screen -- reported as "my mouse is
+    /// limited to the top-left quarter" once a 2x buffer was in use, and the
+    /// same mistake would shrink touch the same way.
+    fn to_engine(&self, x: f32, y: f32) -> (f32, f32) {
+        let s = self.buffer_scale as f32;
+        if s == 1.0 {
+            (x, y)
+        } else {
+            (x * s, y * s)
+        }
+    }
+
+    /// The stored pointer position, converted for a native that works in the
+    /// engine's pixels.
+    fn to_engine_pointer(&self) -> (f32, f32) {
+        let (x, y) = self.pointer_position();
+        self.to_engine(x, y)
+    }
+
     fn dispatch_pointer_motion(&self, x: f32, y: f32) {
+        // Stored logical, because the two GTK-facing users of
+        // `pointer_position` -- the lock's cursor hint and the text input's
+        // cursor rectangle -- are in the toplevel's coordinate space, not the
+        // engine's.
         self.set_pointer_position(x, y);
+        let (ex, ey) = self.to_engine(x, y);
         let handle = self.active_handle.load(Ordering::Relaxed);
         let buttons = self.pointer_buttons.load(Ordering::Relaxed);
         let down_time = self.down_time_ms.load(Ordering::Relaxed);
@@ -3478,9 +3509,9 @@ impl WaylandWindow {
         let action =
             if buttons != 0 { super::input::ACTION_MOVE } else { super::input::ACTION_HOVER_MOVE };
         if handle != 0 {
-            super::input::deliver_mouse(handle, action, x, y, buttons, 0, now, down_time);
+            super::input::deliver_mouse(handle, action, ex, ey, buttons, 0, now, down_time);
         }
-        super::input::pass_mouse_move(x, y);
+        super::input::pass_mouse_move(ex, ey);
     }
 
     /// Release stranded buttons after dispatching the pending Wayland events.
@@ -3537,7 +3568,7 @@ impl WaylandWindow {
     }
 
     fn dispatch_pointer_button(&self, android_button: i32, press: bool) {
-        let (x, y) = self.pointer_position();
+        let (x, y) = self.to_engine_pointer();
         let handle = self.active_handle.load(Ordering::Relaxed);
         let now = self.now_ms();
 
@@ -3638,7 +3669,7 @@ impl WaylandWindow {
         let Some((hscroll, vscroll)) = axis_to_notches(axis, value) else {
             return;
         };
-        let (x, y) = self.pointer_position();
+        let (x, y) = self.to_engine_pointer();
         let handle = self.active_handle.load(Ordering::Relaxed);
         super::input::wheel(handle, x, y, hscroll, vscroll, self.now_ms());
     }
@@ -4101,12 +4132,13 @@ unsafe extern "C" fn touch_down(
             fixed_to_f32(y)
         );
     }
-    let (cw, ch, _) = w.geometry();
+    let (cw, ch) = w.buffer_size();
+    let (tx, ty) = w.to_engine(fixed_to_f32(x), fixed_to_f32(y));
     super::input::touch_down(
         w.active_handle.load(Ordering::Relaxed),
         id as i64,
-        fixed_to_f32(x),
-        fixed_to_f32(y),
+        tx,
+        ty,
         (cw, ch),
         w.now_ms(),
     );
@@ -4142,12 +4174,13 @@ unsafe extern "C" fn touch_motion(
             fixed_to_f32(y)
         );
     }
-    let (cw, ch, _) = w.geometry();
+    let (cw, ch) = w.buffer_size();
+    let (tx, ty) = w.to_engine(fixed_to_f32(x), fixed_to_f32(y));
     super::input::touch_motion(
         w.active_handle.load(Ordering::Relaxed),
         id as i64,
-        fixed_to_f32(x),
-        fixed_to_f32(y),
+        tx,
+        ty,
         (cw, ch),
         w.now_ms(),
     );
@@ -5003,7 +5036,8 @@ impl WaylandWindow {
     /// held still. If a captured camera turns out not to turn, this is the
     /// first thing to doubt and `CORDIAL_TRACE_MOUSE=1` prints every argument.
     fn dispatch_relative_motion(&self, dx: f32, dy: f32) {
-        let (x, y) = self.pointer_position();
+        let (dx, dy) = self.to_engine(dx, dy);
+        let (x, y) = self.to_engine_pointer();
         // Deliberately not also `deliver_mouse`. AGDK's touch path carries an
         // absolute position and nothing else; while the pointer is locked that
         // position does not change, so every event would say the finger had not
