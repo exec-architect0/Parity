@@ -183,18 +183,26 @@ Look a channel up in [`docs/analysis/flog-channel-shapes.tsv`](https://github.co
 
 `python3 tools/flog_channel_shapes.py` prints the shape Roblox's own settings use for the channels they set (139 in the settings fetched on 2026-10-15). Five of them are given a number there and still went quiet under one, so that document is a hint and not the rule. To repeat the measurement on a new build, `tools/flog_channel_survey.py` documents the three launches it takes.
 
-## If the interface looks coarse
+## If the interface looks coarse, or the wrong size
 
-On Wayland the engine surface uses the GDK scale factor: a 1600x922 window on a 2x output renders a 3200x1844 buffer and sends `wl_surface.set_buffer_scale(2)`, so text and thumbnails are sharp. The UI keeps its size because `DisplayMetrics.density` is set to that same factor — the engine lays out in dp, and without the matching density it lays out for a 3200x1844 screen, which reads as 2x zoomed out. `CORDIAL_BUFFER_SCALE=off` restores the old logical-sized buffer, and `CORDIAL_DPI_SCALE` overrides the density on its own (a value below the buffer scale makes the interface larger, above it smaller).
+The interface's size and its sharpness are one setting. The engine lays out in dp, and an element of N dp covers `N × density / buffer_scale` logical pixels of the window, where `density` is `DisplayMetrics.density` and `buffer_scale` is `wl_surface.set_buffer_scale`. So:
 
-The interface is otherwise laid out for a low-density phone: render resolution defaults to 720p and density to 1.0. For a direct `cordial-run` launch:
+- **Equal numbers** (the default, taken from the output's own scale factor) give native resolution at the size the interface has always had. On a 2x output a 1600x922 window renders a 3200x1844 buffer and the UI is the size it would be at 1x, sharp.
+- **Density below the buffer scale** makes the interface smaller — density 1 against a 2x buffer is half size, which is what native rendering looked like before this was fixed.
+- **Density above the buffer scale** makes it larger.
+
+`CORDIAL_BUFFER_SCALE=off` forces a logical-sized buffer: soft, and at whatever size the density implies. Setting it and `CORDIAL_DPI_SCALE` to different numbers is the only way to get a mismatch, and it is kept as a control rather than as a recommendation.
+
+X11 has no equivalent of `set_buffer_scale`, so it renders at the window's own size and its density stays 1; a 2x output there is sharp in the rest of the desktop and soft in Roblox, which is unchanged from before.
+
+For a direct `cordial-run` launch on a monitor whose scale GDK does not report the way you want, both knobs are accepted:
 
 ```bash
-CORDIAL_MONITOR=1 CORDIAL_RESOLUTION=1920x1200 CORDIAL_DPI_SCALE=1.75 \
+CORDIAL_RESOLUTION=1920x1200 CORDIAL_DPI_SCALE=1.75 \
 cordial-run --lib-dir /path/to/lib/x86_64 --apk /path/to/base.apk \
   --host-libc --game-activity --run 30
 ```
 
-`CORDIAL_DPI_SCALE` moves the interface and the pointer mapping together, because both are in dp. `CORDIAL_RESOLUTION` only moves the render target.
+`CORDIAL_DPI_SCALE` moves the interface, the pointer mapping and the touch mapping together, because all three are in dp. `CORDIAL_RESOLUTION` only moves the window's size, and therefore the render target with it. A fractional density renders at the next whole buffer scale, so the interface comes out at `density / ceil(density)` of the size asked for; whole numbers are exact.
 
 Roblox's graphics-quality flags (`DebugFRMQualityLevelOverride` and the MSAA overrides) change nothing here, because they govern 3D scenes and the signed-out landing page is a 2D interface.

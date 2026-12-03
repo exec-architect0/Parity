@@ -144,8 +144,14 @@ env:
   CORDIAL_RESOLUTION=<w>x<h>         render resolution (default: monitor size,
                                      capped at 2560x1440; CORDIAL_FULLSCREEN
                                      overrides it)
-  CORDIAL_DPI_SCALE=<f>              UI density Roblox lays out against
-                                     (default: 1.0, desktop scaling)
+  CORDIAL_DPI_SCALE=<f>              UI density Roblox lays out against, and
+                                     the buffer scale that goes with it
+                                     (default: the output's own scale factor,
+                                     so one dp is one logical pixel at any
+                                     resolution; 1.0 for desktop scaling)
+  CORDIAL_BUFFER_SCALE=<off|auto|N>  engine buffer scale (default: follows
+                                     CORDIAL_DPI_SCALE; off is a
+                                     logical-sized buffer, soft)
   CORDIAL_PLATFORM_NAME=<name>       what Cordial answers when the engine asks
                                      which platform it is on. Defaults to the
                                      device profile's: Windows for pc-windows-11,
@@ -1142,27 +1148,34 @@ fn configure_display_defaults() {
         std::env::set_var("CORDIAL_RESOLUTION", format!("{w}x{h}"));
     }
 
-    // UI density follows the buffer scale, and it has to be settled *here*
-    // rather than when the window opens. The engine reads `DisplayMetrics`
-    // exactly once, inside `initializeNativeCode`, which runs before the
-    // window exists (docs/NEXT.md measured this); setting the variable at
-    // window-open time left the engine at density 1.0 for a buffer twice the
-    // window's size, so every dp-sized thing came out half as large on screen
-    // while the image stayed sharp. Density is the number that makes a dp
-    // cover the same physical distance at any buffer scale, so it is the
-    // difference between "sharp and half size" and "sharp and the size it
-    // always was".
-    if std::env::var_os("CORDIAL_DPI_SCALE").is_none() {
-        let scale = match std::env::var("CORDIAL_BUFFER_SCALE").unwrap_or_default().as_str() {
-            "off" => 1,
-            "" | "auto" => monitor.scale_factor(),
-            other => other.parse::<i32>().unwrap_or(monitor.scale_factor()),
-        }
-        .clamp(1, 4);
-        if scale > 1 {
-            std::env::set_var("CORDIAL_DPI_SCALE", scale.to_string());
-        }
-    }
+    // The interface's size and its sharpness are one decision, and it has to
+    // be settled *here* rather than when the window opens. The engine reads
+    // `DisplayMetrics` exactly once, inside `initializeNativeCode`, which runs
+    // before the window exists (docs/NEXT.md measured this), so a density set
+    // at window-open time is never seen. `display_scale` is where the rule
+    // lives -- a dp covers `density / buffer_scale` logical pixels, so the two
+    // numbers have to be equal or the interface changes size at native
+    // resolution.
+    //
+    // X11 gets 1 and not the monitor's scale, because there is no
+    // `wl_surface.set_buffer_scale` on that backend to make the buffer larger
+    // than the window: a density above 1 would draw every dp at two window
+    // pixels and make the whole interface twice the size. Wayland gets the
+    // output's own integer scale factor, which GTK reports per monitor.
+    let monitor_scale = match cordial_runtime::android::backend() {
+        cordial_runtime::android::Backend::X11 => 1,
+        cordial_runtime::android::Backend::Wayland => monitor.scale_factor(),
+    };
+    let scale = cordial_shell::display_scale::from_env(monitor_scale);
+    // Written back as the resolved *pair*, so the window cannot pick a
+    // different buffer scale from the density the engine has already been
+    // given. That is the whole failure this prevents: the engine is told
+    // density 2 before it exists, the surface then takes its scale factor from
+    // whichever output the window lands on, and the two disagree. Pinning both
+    // here makes a window that opens on a differently-scaled monitor resample
+    // instead of changing the interface's size.
+    std::env::set_var("CORDIAL_DPI_SCALE", scale.density.to_string());
+    std::env::set_var("CORDIAL_BUFFER_SCALE", scale.buffer_scale.to_string());
 }
 
 fn requested_resolution() -> (u32, u32) {
@@ -2582,7 +2595,8 @@ fn main() -> ExitCode {
                                     }
                         Ok(w) => {
                             let (width, height, _) = w.geometry();
-                            cordial_runtime::android::config::set_screen(width, height);
+                            let (dp_w, dp_h) = w.engine_size();
+                            cordial_runtime::android::config::set_screen(dp_w, dp_h);
                             let apk_path = asset_folder(&opt.apk);
                             // Order taken from a Waydroid capture of the real
                             // Android client (docs/traces/render-bringup-sequence.log),
@@ -3065,7 +3079,8 @@ fn main() -> ExitCode {
                                     }
                                     Ok(w) => {
                                         let (width, height, format) = w.geometry();
-                                        cordial_runtime::android::config::set_screen(width, height);
+                                        let (dp_w, dp_h) = w.engine_size();
+                                        cordial_runtime::android::config::set_screen(dp_w, dp_h);
                                         println!("  window {width}x{height}");
 
                                         // Everything from here on calls into
@@ -3093,10 +3108,18 @@ fn main() -> ExitCode {
                                         // resolution, which is why it survived
                                         // this long, and wrong by the whole
                                         // difference once anyone goes fullscreen.
-                                        linker::game_activity::set_display_size(
-                                            width as i32,
-                                            height as i32,
-                                        );
+                                        //
+                                        // Physical pixels, because that is what
+                                        // `DisplayMetrics.widthPixels` is on
+                                        // Android and the density is what turns
+                                        // it into dp. Handing it the logical
+                                        // window instead left
+                                        // `Configuration.screenWidthDp` at half
+                                        // the real figure on a 2x output: 1600
+                                        // pixels at density 2 is 800 dp, where
+                                        // the window is 1600 dp wide.
+                                        let (buf_w, buf_h) = w.buffer_size();
+                                        linker::game_activity::set_display_size(buf_w, buf_h);
                                         // And the same display in millimetres,
                                         // for `DeviceUtils`. Beside the pixel
                                         // size because they are one fact about

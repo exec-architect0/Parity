@@ -2049,6 +2049,10 @@ impl HostWindow {
             g.height = height;
             g.format
         };
+        // dp, which on this backend is the same number as the logical size:
+        // there is no `wl_surface.set_buffer_scale` here, so
+        // `configure_display_defaults` leaves the density at 1 and the engine
+        // draws straight into the window.
         super::config::set_screen(width, height);
         if let Err(e) = cordial_linker_sys::game_activity::surface_resized(
             handle, format, width, height,

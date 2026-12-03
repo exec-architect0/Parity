@@ -6103,6 +6103,55 @@ density 2, screenshot 3200x1844, UI the same size as the 1600x922
 `CORDIAL_BUFFER_SCALE=off` control and no longer soft. Reflow on resize is a
 separate behaviour and this does not address it.
 
+**The rule, and where it lives.** An element of N dp covers
+
+```text
+N * density / buffer_scale
+```
+
+logical pixels of the window, where `buffer_scale` is `wl_surface.set_buffer_scale`
+and `density` is `DisplayMetrics.density`. Two consequences follow, and both were
+measured rather than reasoned:
+
+- The engine's own space is dp, so input is in dp too. Sending a logical position
+  unchanged is correct exactly when density equals the buffer scale; sending it
+  multiplied by the buffer scale put the engine's cursor at twice the real
+  position (a move to (1000,600) drew the cursor at buffer (2000,1200)), and a
+  click at (32,150) opened Charts, which is at screen (32,150).
+- Correct size at any resolution therefore requires the two numbers to be equal.
+  They are one decision, not two, and `crates/cordial-shell/src/display_scale.rs`
+  is where it is made: `buffer_scale` comes from `CORDIAL_BUFFER_SCALE` or the
+  output's own integer scale factor, `density` from `CORDIAL_DPI_SCALE` or from
+  `buffer_scale`, and the buffer is rounded up so a fractional density never
+  renders fewer pixels than it divides by.
+
+`configure_display_defaults` resolves that pair before `initializeNativeCode` and
+writes **both** variables back, so the window cannot pick a different buffer
+scale from the density the engine already has. That pinning is what makes a
+window opened on a differently-scaled output resample rather than change the
+interface's size. X11 resolves to 1 and 1: it has no `set_buffer_scale`, so a
+density above 1 there would draw every dp at two window pixels and make the whole
+interface twice the size.
+
+**Every screen size handed to the engine is now in the units its field is
+defined in**, which is a second, quieter version of the same bug:
+
+| Field | Units | Before | Now |
+|---|---|---|---|
+| `nativePassInput` surface | dp | logical | `engine_size()` |
+| `AConfiguration.screenWidthDp` | dp | logical | `engine_size()` |
+| `DisplayMetrics.widthPixels` | physical | logical | `buffer_size()` |
+| `onSurfaceChangedNative` | dp | logical | `engine_size()` |
+| touch/pointer positions | dp | logical | `logical * buffer_scale / density` |
+
+All four were the same number at density 1 and a 1x buffer, which is why they
+survived; at density 2 they disagree by 2, and `Configuration.screenWidthDp` was
+half the window's real dp width. **`INFERRED`:** that the engine reads
+`Configuration` before the window opens is not measured — `DisplayMetrics.density`
+is the only field a traced run has shown it reading, once, and layout follows the
+surface extent. The change makes every source agree rather than betting on which
+one it reads.
+
 **The engine reads its density exactly once, and a resize does not make it read
 again.** Measured, not inferred: with a counter on every `DisplayMetrics`
 construction, one 46-second run printed

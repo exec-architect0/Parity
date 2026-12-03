@@ -1482,18 +1482,52 @@ fn attach_touch_stand_in(
     TouchStandIn(stand_in)
 }
 
-/// `CORDIAL_BUFFER_SCALE=off|auto|N`. `auto` uses the realized GDK surface's
-/// scale factor, which is the only honest source when a window spans outputs.
+/// The engine surface's `wl_surface.set_buffer_scale`, which is also the
+/// density the engine was started with.
+///
+/// `CORDIAL_BUFFER_SCALE` is `off`, `auto` or a number, and `auto` uses the
+/// realized GDK surface's scale factor -- the only honest source when a window
+/// spans outputs -- unless a density has already been settled, in which case
+/// that wins (see below).
+///
+/// Buffer scale and density are the same number on purpose.
+/// `cordial_shell::display_scale` has the derivation; the short version is that
+/// the engine lays out in dp, its pixels are the buffer, and an element of N dp
+/// covers `N * density / buffer_scale` logical pixels. Any disagreement between
+/// the two is therefore not a sharper image, it is an interface of a different
+/// size -- measured as "sharp but half size" at density 1 against a 2x buffer,
+/// and as the cursor confined to the top-left quarter before input was
+/// converted to dp.
+///
+/// `CORDIAL_DPI_SCALE` is normally already set by `configure_display_defaults`
+/// before the engine reads it, and this follows it rather than the surface's
+/// own scale factor so that a window opening on a differently-scaled output
+/// resamples instead of resizing the interface. The surface factor is the
+/// fallback for callers that skipped that preamble -- the examples and probes --
+/// and is what this always used before density existed.
 fn configured_buffer_scale(host: &cordial_shell::host_window::HostWindow, compositor_ver: u32) -> i32 {
+    let surface_scale = host
+        .window()
+        .surface()
+        .map(|s| s.scale_factor())
+        .unwrap_or(1)
+        .clamp(1, 4);
+    let density = std::env::var("CORDIAL_DPI_SCALE")
+        .ok()
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .filter(|d| *d > 0.0);
     let raw = std::env::var("CORDIAL_BUFFER_SCALE").unwrap_or_default();
-    let wanted = if raw == "off" {
-        1
-    } else if raw.is_empty() || raw == "auto" {
-        host.window().surface().map(|s| s.scale_factor()).unwrap_or(1)
-    } else {
-        raw.parse::<i32>().unwrap_or(1)
-    }
-    .clamp(1, 4);
+    let wanted = match raw.trim() {
+        // The control arm, and the only way to ask for a buffer that does not
+        // follow the density: a logical-sized buffer stretched by the
+        // compositor, soft, and at whatever size the density implies.
+        "off" => 1,
+        "" | "auto" => match density {
+            Some(d) => (d.ceil() as i32).clamp(1, 4),
+            None => surface_scale,
+        },
+        other => other.parse::<i32>().unwrap_or(surface_scale).clamp(1, 4),
+    };
     if wanted > 1 && compositor_ver < 3 {
         eprintln!(
             "[android] wayland: CORDIAL_BUFFER_SCALE={wanted} needs wl_surface v3 but the compositor offers v{}; using 1",
@@ -1501,15 +1535,12 @@ fn configured_buffer_scale(host: &cordial_shell::host_window::HostWindow, compos
         );
         return 1;
     }
-    if wanted > 1 && std::env::var_os("CORDIAL_DPI_SCALE").is_none() {
-        // Fallback for callers that never went through
-        // `configure_display_defaults` -- the examples and probes. The engine
-        // reads density once, inside `initializeNativeCode`, which is *before*
-        // this window exists, so on the real launch path the density has
-        // already been settled from the monitor and this does nothing. It is
-        // kept because a runtime opened without `cordial-run`'s preamble would
-        // otherwise lay out at density 1.0 for a buffer twice the size of its
-        // window.
+    if wanted > 1 && density.is_none() {
+        // No preamble ran, so nothing has told the engine a density yet. This
+        // is too late for it to matter -- the engine reads `DisplayMetrics`
+        // inside `initializeNativeCode`, before this window exists -- but it
+        // leaves the two numbers consistent for anything that asks later
+        // rather than silently disagreeing with the buffer.
         std::env::set_var("CORDIAL_DPI_SCALE", wanted.to_string());
     }
     wanted
@@ -2223,7 +2254,16 @@ impl WaylandWindow {
         // fix. Deliberately before the EGL resize, matching `load.rs`'s own
         // ordering of "tell the engine what the screen is" before "hand it
         // the surface".
-        super::config::set_screen(width, height);
+        //
+        // In dp, not logical pixels. Every size the engine is given now comes
+        // from the same place -- its dp space is the buffer divided by
+        // `DisplayMetrics.density` -- so a logical size handed to a
+        // dp-shaped field is wrong by `density / buffer_scale` on any output
+        // where those differ. At the default they are equal, which is why the
+        // mismatch survived: it only bites on a resize, and only once density
+        // stopped being 1.
+        let (dp_w, dp_h) = self.engine_size_of(width, height);
+        super::config::set_screen(dp_w, dp_h);
         let egl_win = *self.egl_window.lock().unwrap_or_else(|e| e.into_inner());
         if let (Some(egl), false) = (&self.egl, egl_win.is_null()) {
             // SAFETY: `egl_win` was created by `wl_egl_window_create` and is
@@ -2237,7 +2277,13 @@ impl WaylandWindow {
             eprintln!("[instr] surface_resized -> {width}x{height}");
         }
         if handle != 0 {
-            if let Err(e) = cordial_linker_sys::game_activity::surface_resized(handle, format, width, height) {
+            // Same units as `config::set_screen` above, and the same as
+            // `nativePassInput`'s surface arguments: this native's callers
+            // divide by the density themselves, so dp is what keeps a resize
+            // from re-laying the interface out for a screen of a different
+            // size. It is also numerically what this passed before density
+            // existed, when dp and logical pixels were the same number.
+            if let Err(e) = cordial_linker_sys::game_activity::surface_resized(handle, format, dp_w, dp_h) {
                 super::trace(format_args!("wayland: surface resize failed: {e}"));
             }
         }
@@ -3512,12 +3558,18 @@ impl WaylandWindow {
     /// `nativePassInput` is handed the surface dimensions with every contact
     /// and the engine divides by them, so a physical size here against dp
     /// coordinates would put every touch in the wrong place.
-    fn engine_size(&self) -> (i32, i32) {
+    pub fn engine_size(&self) -> (i32, i32) {
         let (w, h, _) = self.geometry();
+        self.engine_size_of(w, h)
+    }
+
+    /// A logical size in the engine's dp, which is what every native that
+    /// describes the screen or takes a position works in.
+    fn engine_size_of(&self, width: i32, height: i32) -> (i32, i32) {
         let factor = self.buffer_scale as f32 / self.density;
         (
-            (w as f32 * factor).round().max(1.0) as i32,
-            (h as f32 * factor).round().max(1.0) as i32,
+            (width as f32 * factor).round().max(1.0) as i32,
+            (height as f32 * factor).round().max(1.0) as i32,
         )
     }
 

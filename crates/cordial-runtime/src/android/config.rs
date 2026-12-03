@@ -34,8 +34,8 @@ impl Default for Config {
             // Android's density-independent pixel is 1/160 inch. A 1280x720
             // window on a typical desktop is roughly its own size in dp, because
             // desktop density is close to mdpi — unlike a phone, where the two
-            // differ by 2-4x. Reporting the window size directly is therefore
-            // both simplest and closest to correct.
+            // differ by 2-4x. This is only the value before a window exists;
+            // `set_screen` replaces it with the real one, in dp.
             screen_width_dp: 1280,
             screen_height_dp: 720,
             // Anything above 720dp wide is XLARGE to Android. A desktop window is
@@ -50,7 +50,12 @@ impl Default for Config {
 
 static CURRENT: Mutex<Option<Config>> = Mutex::new(None);
 
-/// Adopt the real window size, so `AConfiguration` and the actual surface agree.
+/// Adopt the real window size in dp, so `AConfiguration` and the surface agree.
+///
+/// dp, not logical pixels: the engine's layout space is the buffer divided by
+/// `DisplayMetrics.density`, and `screenWidthDp` is defined in the same units.
+/// The two are equal at the default (`cordial_shell::display_scale`), which is
+/// why passing the logical window here survived until density stopped being 1.
 pub fn set_screen(width_dp: i32, height_dp: i32) {
     let mut guard = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
     let cfg = guard.get_or_insert_with(Config::default);

@@ -39,6 +39,9 @@
 
 mod build_remote;
 pub mod branding;
+// How many pixels the interface is drawn with, and how big it is on screen.
+// One decision, resolved once before the engine starts: see the module doc.
+pub mod display_scale;
 pub mod doctor;
 pub mod frame_rate_limit;
 pub mod freeze_recovery;

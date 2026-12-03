@@ -171,6 +171,41 @@ impl WindowHandle {
             WindowHandle::Wayland(w) => w.geometry(),
         }
     }
+
+    /// The window in the engine's own layout and input space: dp.
+    ///
+    /// Every native that describes the screen or takes a position works in dp,
+    /// and dp is the buffer divided by `DisplayMetrics.density`. On Wayland
+    /// the buffer is `buffer_scale` times the logical window, so this differs
+    /// from [`Self::geometry`] by `buffer_scale / density` -- 1 at the default,
+    /// where the two are equal by construction (`cordial_shell::display_scale`).
+    /// X11 has no buffer scale: the engine draws straight into the window, so
+    /// logical pixels and dp are the same number there.
+    pub fn engine_size(&self) -> (i32, i32) {
+        match self {
+            WindowHandle::X11(w) => {
+                let (w, h, _) = w.geometry();
+                (w, h)
+            }
+            WindowHandle::Wayland(w) => w.engine_size(),
+        }
+    }
+
+    /// The window in physical pixels: what the engine actually renders into.
+    ///
+    /// `DisplayMetrics.widthPixels`/`heightPixels` are this, not the logical
+    /// window, because Android defines them as the display's pixels and divides
+    /// them by the density to get dp. Reporting the logical size instead made
+    /// `Configuration.screenWidthDp` half the truth on a 2x output.
+    pub fn buffer_size(&self) -> (i32, i32) {
+        match self {
+            WindowHandle::X11(w) => {
+                let (w, h, _) = w.geometry();
+                (w, h)
+            }
+            WindowHandle::Wayland(w) => w.buffer_size(),
+        }
+    }
 }
 
 /// Open the host window on whichever backend [`backend()`] selected.
@@ -181,20 +216,24 @@ pub fn open_window(width: u32, height: u32, title: &str) -> Result<WindowHandle,
     }
 }
 
-/// The canvas in pixels, whichever backend is open, and `(0, 0)` before there
-/// is one.
+/// The canvas in the engine's dp, whichever backend is open, and `(0, 0)`
+/// before there is one.
 ///
-/// `nativePassInput` takes the surface size as two of its six arguments, and a
-/// scripted touch has no `wl_touch` event to read it off the way
-/// `wayland.rs`'s handlers do. Zero is what "there is no window" honestly looks
-/// like: it is also a handle of 0, so nothing reaches the engine on that path
-/// anyway and there is no wrong size to be believed.
+/// `nativePassInput` takes the surface size as two of its six arguments and
+/// the engine divides by the density itself, so the two have to be in the same
+/// units as the coordinates: dp. A scripted touch has no `wl_touch` event to
+/// read the size off the way `wayland.rs`'s handlers do. Zero is what "there is
+/// no window" honestly looks like: it is also a handle of 0, so nothing reaches
+/// the engine on that path anyway and there is no wrong size to be believed.
 pub fn canvas_size() -> (i32, i32) {
     let g = match backend() {
-        Backend::Wayland => wayland::current().map(|w| w.geometry()),
-        Backend::X11 => window::current().map(|w| w.geometry()),
+        Backend::Wayland => wayland::current().map(|w| w.engine_size()),
+        Backend::X11 => window::current().map(|w| {
+            let (w, h, _) = w.geometry();
+            (w, h)
+        }),
     };
-    g.map(|(w, h, _)| (w, h)).unwrap_or((0, 0))
+    g.unwrap_or((0, 0))
 }
 
 /// The active backend's input connection descriptor, for the looper to watch
