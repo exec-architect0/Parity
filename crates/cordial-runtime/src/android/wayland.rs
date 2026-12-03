@@ -1121,6 +1121,11 @@ pub struct WaylandWindow {
     /// the historical behaviour: a logical-sized buffer stretched by a scaled
     /// parent, which softens every pixel. `CORDIAL_BUFFER_SCALE` controls it.
     buffer_scale: i32,
+    /// `DisplayMetrics.density` the engine was started with, which is also the
+    /// divisor between its pixels and the dp it takes input in. Kept beside
+    /// `buffer_scale` because input is the one place both matter: see
+    /// [`WaylandWindow::to_engine`].
+    density: f32,
     #[allow(dead_code)]
     subcompositor: *mut c_void,
     surface: *mut c_void,
@@ -1687,6 +1692,16 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
         );
     }
     let buffer_scale = configured_buffer_scale(&host, compositor_ver);
+    // The density the engine was started with. `configure_display_defaults`
+    // sets it from the same buffer scale before the engine reads
+    // `DisplayMetrics`, so the two agree unless someone overrode one of them;
+    // defaulting to `buffer_scale` here keeps an unaccompanied runtime
+    // (`examples/`, the probes) consistent with the old one-to-one mapping.
+    let density = std::env::var("CORDIAL_DPI_SCALE")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|d| *d > 0.0)
+        .unwrap_or(buffer_scale as f32);
     let surface_version = if buffer_scale > 1 { 3 } else { 1 };
     eprintln!(
         "[android] wayland: buffer_scale={buffer_scale}, compositor v{compositor_ver}, surface v{surface_version}, logical {}x{}",
@@ -1996,6 +2011,7 @@ pub fn open(width: u32, height: u32, title: &str) -> Result<&'static WaylandWind
         _touch_stand_in: touch_stand_in,
         compositor,
         buffer_scale,
+        density,
         subcompositor,
         surface,
         subsurface,
@@ -3470,27 +3486,43 @@ impl WaylandWindow {
         (w as f32 / 2.0, h as f32 / 2.0)
     }
 
-    /// A canvas position in the engine's own pixels.
+    /// A canvas position in the engine's own input units.
     ///
-    /// Wayland reports pointer and touch positions in the surface's logical
-    /// coordinates, which are what the compositor places the surface by. The
-    /// engine does not know about `buffer_scale`: it hit-tests against the
-    /// buffer it draws into, which is `buffer_scale` times larger. Handed a
-    /// logical position unscaled it sees a cursor that can never leave the
-    /// top-left 1/`buffer_scale` of its screen -- reported as "my mouse is
-    /// limited to the top-left quarter" once a 2x buffer was in use, and the
-    /// same mistake would shrink touch the same way.
+    /// Three spaces meet here and only one pair of them is a ratio of 1.
+    /// Wayland reports positions in the surface's *logical* coordinates; the
+    /// buffer is `buffer_scale` times larger than that; and the engine takes
+    /// input in *dp*, which is its buffer divided by `DisplayMetrics.density`.
+    /// So `dp = logical * buffer_scale / density`, which is the identity
+    /// whenever density matches the buffer scale — the configuration
+    /// `configure_display_defaults` sets up, and the one measured: with
+    /// density 2 and a 2x buffer, sending a logical position unchanged puts the
+    /// engine's own cursor exactly under the real one, and sending it doubled
+    /// puts the cursor a whole window-width to the bottom right.
     fn to_engine(&self, x: f32, y: f32) -> (f32, f32) {
-        let s = self.buffer_scale as f32;
-        if s == 1.0 {
+        let factor = self.buffer_scale as f32 / self.density;
+        if (factor - 1.0).abs() < f32::EPSILON {
             (x, y)
         } else {
-            (x * s, y * s)
+            (x * factor, y * factor)
         }
     }
 
+    /// The engine's input surface size, in the same units as [`Self::to_engine`].
+    ///
+    /// `nativePassInput` is handed the surface dimensions with every contact
+    /// and the engine divides by them, so a physical size here against dp
+    /// coordinates would put every touch in the wrong place.
+    fn engine_size(&self) -> (i32, i32) {
+        let (w, h, _) = self.geometry();
+        let factor = self.buffer_scale as f32 / self.density;
+        (
+            (w as f32 * factor).round().max(1.0) as i32,
+            (h as f32 * factor).round().max(1.0) as i32,
+        )
+    }
+
     /// The stored pointer position, converted for a native that works in the
-    /// engine's pixels.
+    /// engine's input units.
     fn to_engine_pointer(&self) -> (f32, f32) {
         let (x, y) = self.pointer_position();
         self.to_engine(x, y)
@@ -4133,7 +4165,7 @@ unsafe extern "C" fn touch_down(
             fixed_to_f32(y)
         );
     }
-    let (cw, ch) = w.buffer_size();
+    let (cw, ch) = w.engine_size();
     let (tx, ty) = w.to_engine(fixed_to_f32(x), fixed_to_f32(y));
     super::input::touch_down(
         w.active_handle.load(Ordering::Relaxed),
@@ -4175,7 +4207,7 @@ unsafe extern "C" fn touch_motion(
             fixed_to_f32(y)
         );
     }
-    let (cw, ch) = w.buffer_size();
+    let (cw, ch) = w.engine_size();
     let (tx, ty) = w.to_engine(fixed_to_f32(x), fixed_to_f32(y));
     super::input::touch_motion(
         w.active_handle.load(Ordering::Relaxed),
