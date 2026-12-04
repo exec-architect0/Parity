@@ -10,6 +10,11 @@
 # to file issues on behalf of people who cannot answer for themselves if it
 # breaks. A red suite is a good enough reason to leave the previous version
 # serving.
+#
+# **On a fork the deploy is skipped, not failed.** A tree that does not own the
+# Worker has no token for it, so the tests run and the two steps that need
+# Cloudflare say they did not. That is a different thing from a deploy that
+# broke, and the run should not look like one.
 name: deploy the issue bridge
 
 on:
@@ -38,6 +43,17 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    # **A fork has no Worker to deploy, and this has to say so rather than
+    # fail.** The step below needs a Cloudflare token that exists only in the
+    # repository that owns the bridge; everywhere else `wrangler` refuses with
+    # "In a non-interactive environment, it's necessary to set a
+    # CLOUDFLARE_API_TOKEN", and the run goes red on a tree where nothing is
+    # wrong. The tests above the deploy are the part a fork can and should run
+    # -- they are what catches an issue form that no longer fits a modal -- so
+    # the guard is on the deploy and its health check, not on the suite.
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - uses: actions/checkout@v4
       - uses: denoland/setup-deno@v2
@@ -68,20 +84,20 @@ jobs:
         working-directory: tools/discord-bridge
         run: deno lint && deno fmt --check
 
+      # A scoped API token, not the OAuth login a person uses. It needs only
+      # "Workers Scripts: Edit" on the Cordial account -- it does not read or
+      # write the secrets, which are set once out of band and survive a deploy
+      # untouched. Both values come from the job's `env:` so this step and the
+      # health check below can ask whether there is a Worker to talk to at all.
       - name: Deploy
+        if: env.CLOUDFLARE_API_TOKEN != ''
         working-directory: tools/discord-bridge
-        env:
-          # A scoped API token, not the OAuth login a person uses. It needs
-          # only "Workers Scripts: Edit" on the Cordial account -- it does not
-          # read or write the secrets, which are set once out of band and
-          # survive a deploy untouched.
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx --yes wrangler@4 deploy
 
       # Deploying is not the same as working, and a Worker that boots and then
       # throws on its first request would otherwise look like a green deploy.
       - name: Does the deployed bridge answer?
+        if: env.CLOUDFLARE_API_TOKEN != ''
         run: |
           for i in $(seq 1 10); do
             body=$(curl -fsS -m 15 https://cordial-issues.cordial-7d5.workers.dev/health) && {
