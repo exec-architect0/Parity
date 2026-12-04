@@ -6152,6 +6152,32 @@ is the only field a traced run has shown it reading, once, and layout follows th
 surface extent. The change makes every source agree rather than betting on which
 one it reads.
 
+**Measured on screen, four arms, 2026-12-04.** One fixed-dp widget — the login
+screen's "Create Account" button — as a fraction of the screenshot's width is
+the whole rule in one number, because it does not depend on a signed-in session
+or on content that reflows:
+
+| Armed as | Extent | Button | Fraction |
+|---|---|---|---|
+| `BUFFER_SCALE=off` | 1600x922 | 360 px | 0.2250 |
+| default 2x output | 3200x1844 | 720 px | 0.2250 |
+| `DPI_SCALE=3` | 4800x2766 | 1080 px | 0.2250 |
+| `DPI_SCALE=1 BUFFER_SCALE=2` | 3200x1844 | 360 px | 0.1125 |
+
+The first three are the same interface at 1x, 2x and 3x the pixels. The fourth
+is the control: it is the pre-fix behaviour, density 1 against a 2x buffer, and
+it comes out at exactly half the size — the "sharp but half size" this change
+exists to remove, reachable on purpose by naming both knobs.
+
+The pointer was checked at the default, which is the arm where density and
+buffer scale are equal and the conversion should be the identity: a `move` to dp
+(1000, 600) drew the cursor at buffer (1995, 1205), i.e. (1000, 600) in the
+window's own coordinates. The resize path was checked by entering fullscreen at
+density 2 — extent 3200x1998 — and the nav rail measured 256 buffer pixels both
+before and after, so a resize changes the canvas without changing the interface's
+size. **Still `INFERRED`:** everything above is a 2x output; 1x and fractional
+compositor scales are covered by unit tests on the resolver and not by a run.
+
 **The engine reads its density exactly once, and a resize does not make it read
 again.** Measured, not inferred: with a counter on every `DisplayMetrics`
 construction, one 46-second run printed

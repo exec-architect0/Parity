@@ -146,9 +146,10 @@ env:
                                      overrides it)
   CORDIAL_DPI_SCALE=<f>              UI density Roblox lays out against, and
                                      the buffer scale that goes with it
-                                     (default: the output's own scale factor,
-                                     so one dp is one logical pixel at any
-                                     resolution; 1.0 for desktop scaling)
+                                     (default: the output's own integer scale
+                                     factor, which keeps one dp one logical
+                                     pixel at native resolution; 1.0 restores
+                                     the old logical-sized, soft buffer)
   CORDIAL_BUFFER_SCALE=<off|auto|N>  engine buffer scale (default: follows
                                      CORDIAL_DPI_SCALE; off is a
                                      logical-sized buffer, soft)
