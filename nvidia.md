@@ -101,8 +101,8 @@ flatpak update
 
 After a driver update on your machine, Flathub can be a day behind; wait, or
 install the older version. `cordial --diagnostics` prints the `Graphics` line that
-compares the two. There is nothing to do on the AppImage or a native package; they
-use your machine's driver directly.
+compares the two. There is nothing to do on a native package; it uses your
+machine's driver directly.
 
 ## Out of graphics memory
 

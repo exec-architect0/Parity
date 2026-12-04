@@ -1,7 +1,7 @@
 ---
 title: "ADR-032: the AppImage's build base moves to Ubuntu 24.04, and the version floor that blocked it was wrong"
 ---
-**Status:** Accepted
+**Status:** Superseded by [ADR-070](/adr/ADR-070-there-is-no-appimage), which removes the AppImage instead of building it
 **Date:** 2026-09-13
 **Extends:** none
 **Related:** [ADR-033](/adr/ADR-033-roblox-versions-are-a-keyed-store)

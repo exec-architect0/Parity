@@ -101,8 +101,6 @@ The rest of the list in the
   target. Unverified on hybrid laptops and on 535/550; see
   [NVIDIA graphics](/nvidia).
 - **Real ARM64 hardware.** See [Architectures](/multiarch).
-- **The AppImage's web view on a machine without WebKitGTK**, and on anything but
-  Fedora. See [Installing Cordial](/install).
 
 <Columns cols={2}>
   <Card title="Installing Cordial" href="/install">

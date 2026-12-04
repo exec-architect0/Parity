@@ -1,6 +1,6 @@
 ---
 title: "Installing Cordial"
-description: "Install Cordial from a Flatpak, AppImage, deb, rpm, Arch package, Nix or source, and get Roblox's Android build into it."
+description: "Install Cordial from a Flatpak, deb, rpm, Arch package, Nix or source, and get Roblox's Android build into it."
 icon: "download"
 ---
 **Use the Flatpak unless you have a reason not to.** It is sandboxed, updates in
@@ -114,32 +114,16 @@ serving the previous build.
 
 
 </Tab>
-<Tab title="AppImage">
+<Tab title="There is no AppImage">
 
 
-One file, any distribution, nothing installed system-wide. Download
-`Cordial-<version>-<commit>-x86_64.AppImage` (or `-aarch64`) from the
-[releases page](https://github.com/luohoa97/cordial/releases):
-
-```bash
-chmod +x Cordial-*.AppImage
-./Cordial-*.AppImage
-```
-
-It carries GTK4, libadwaita and WebKitGTK. Delete the file to remove it;
-profiles stay in `~/.local/share` until you delete them. It needs FUSE; if it
-refuses to start, run it with `--appimage-extract-and-run` to unpack to a
-temporary directory instead. Updates are manual.
-
-**The web view is not established on a real machine.** The sign-in window uses
-WebKitGTK, which finds its helper processes through paths fixed when it was
-built, and the AppImage works around that inside a private mount namespace. That
-needs `bwrap` and unprivileged overlay mounts; if your kernel refuses either, the
-AppImage says so on standard error and the web view then needs WebKitGTK 6.0
-installed at Fedora's path. This has been measured on a stand-in for a machine
-with no WebKitGTK, and only for Fedora. If the sign-in window is blank, report it
-with whatever the terminal printed. The Flatpak is unaffected. Background:
-[ADR-032](/adr/ADR-032-appimage-build-base-moves-to-ubuntu-24-04).
+Cordial used to publish one and no longer does. Nothing about the format was
+wrong; the build was. The interface needs libadwaita 1.8, an AppImage has to be
+built on a distribution old enough that the result still runs on old systems,
+and no distribution with a glibc at or below the project's 2.39 floor ships
+libadwaita 1.8 — Ubuntu 24.04, the base it used, has 1.5.0. Every run of that job
+failed from the day the dependency moved, which is worse than not offering the
+file. Use the Flatpak, a package, or build from source.
 
 
 </Tab>
@@ -319,7 +303,7 @@ Files on a release page and the package repositories are verified differently.
 <Accordion title="Release-page files (cosign)">
 
 
-Every `.deb`, `.rpm`, `.AppImage` and Arch package on a release page has a
+Every `.deb`, `.rpm` and Arch package on a release page has a
 `.cosign.bundle` beside it. The signature is keyless: there is no Cordial signing
 key to trust or lose. It proves the file came out of this repository's own
 release workflow at that tag. Install
