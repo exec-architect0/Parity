@@ -2,9 +2,9 @@
 # built with `docker build --platform linux/arm64` (under qemu-user) or
 # `linux/amd64`, then `docker export`ed as a sysroot. It is never itself a
 # build environment, so it carries headers and libraries only -- the
-# compilers are the host's. 24.04 because the AppImage base is 24.04
-# (ADR-032), and the package list is release.yml's AppImage job minus its
-# packaging tools and compilers.
+# compilers are the host's. 24.04 because it is the oldest glibc the VR
+# sysroot is meant to run against, and the package list is release.yml's .deb
+# job minus its packaging tools and compilers.
 FROM ubuntu:24.04
 RUN export DEBIAN_FRONTEND=noninteractive \
  && apt-get update \

@@ -156,7 +156,7 @@ stops at 0.6.0 by design.
 |---|---|---|
 | Flatpak remote (`cordial`, on GitHub Pages) | Signed. `stable` exists and is the default, for x86_64 and aarch64. | `stable` moves only on a release commit; `master` moves on every push to `main` |
 | apt, dnf (Fedora 44 only), pacman repositories | Published and signed, on the same Pages site under `/apt/`, `/rpm/`, `/arch/`. At 0.20.1 on 2026-09-30: the apt `Packages` file, the dnf `repomd.xml` (with its `.asc`) and the pacman `cordial.db` (with its `.sig`) were fetched and read; no package was installed from them. | Tags only |
-| GitHub release assets | AppImage, `.deb`, `.rpm`, `.pkg.tar.zst` and the Flatpak bundle, each with a keyless Sigstore `.cosign.bundle` | Tags only |
+| GitHub release assets | `.deb`, `.rpm`, `.pkg.tar.zst` and the Flatpak bundle, each with a keyless Sigstore `.cosign.bundle`. No AppImage since ADR-070: it cannot be built on a base old enough to make it portable | Tags only |
 | AUR | Not ours. See below. | Nobody in this project |
 
 ### Cutting one
@@ -1290,7 +1290,7 @@ superseded by 024, which restores X11).
 | [ADR-029](adr/ADR-029-overlays-are-three-decisions.md) | An overlay is three decisions, and every overlay makes all three | Accepted |
 | [ADR-030](adr/ADR-030-reports-arrive-from-discord.md) | Reports arrive from Discord, as forms rather than as messages | Accepted |
 | [ADR-031](adr/ADR-031-the-launcher-outlives-its-window.md) | The launcher outlives its window, and the client is a child process | Accepted |
-| [ADR-032](adr/ADR-032-appimage-build-base-moves-to-ubuntu-24-04.md) | The AppImage's build base moves to Ubuntu 24.04, and the version floor that blocked it was wrong | Accepted |
+| [ADR-032](adr/ADR-032-appimage-build-base-moves-to-ubuntu-24-04.md) | The AppImage's build base moves to Ubuntu 24.04, and the version floor that blocked it was wrong | Superseded by ADR-070 |
 | [ADR-033](adr/ADR-033-roblox-versions-are-a-keyed-store.md) | Roblox builds live in a keyed store, and a profile names one | Accepted, partly implemented (see the end) |
 | [ADR-034](adr/ADR-034-symbol-resolution-asks-the-library.md) | Symbol resolution asks the library, not a checked-in list | Accepted, 2026-09-13 |
 | [ADR-035](adr/ADR-035-browser-account-routing.md) | Match browser joins to saved accounts | Accepted, 2026-09-15 |

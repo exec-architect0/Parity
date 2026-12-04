@@ -68,7 +68,7 @@ on:
       file_globs:
         description: >-
           Which downloaded files actually get attached and signed, as
-          space-separated find(1) -name patterns, e.g. '*.AppImage *.deb'.
+          space-separated find(1) -name patterns, e.g. '*.deb *.rpm'.
           Matched after debug packages are already excluded, which this
           workflow does unconditionally -- rpmbuild's -debuginfo and
           -debugsource and makepkg's cordial-debug are never what a release

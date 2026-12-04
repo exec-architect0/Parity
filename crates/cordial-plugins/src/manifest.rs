@@ -301,16 +301,18 @@ pub fn system_plugin_root() -> PathBuf {
     }
     // **`/app` is Flatpak's prefix and nothing else's.** This returned it
     // unconditionally, which was correct while the Flatpak was the only way to
-    // install Cordial and became wrong the day the deb, rpm, Arch package and
-    // AppImage started building -- on all four, the built-in plugins are
-    // installed under the real prefix and this looked for them somewhere that
-    // does not exist, so the settings window would list none of them.
+    // install Cordial and became wrong the day the deb, rpm and Arch package
+    // started building -- on all three, the built-in plugins are installed
+    // under the real prefix and this looked for them somewhere that does not
+    // exist, so the settings window would list none of them.
     //
     // Derived from the running binary rather than compiled in, because an
-    // AppImage is unpacked to a different path on every launch and a fixed
-    // prefix cannot be right for it. `…/bin/cordial-shell` gives `…/share/
-    // cordial/plugins`, which is correct for /usr, for /usr/local, for /app and
-    // for whatever temporary directory an AppImage mounted itself at.
+    // AppImage was unpacked to a different path on every launch and a fixed
+    // prefix could not be right for it -- and an unpacked tree has the same
+    // property, so the rule outlives the format (ADR-070).
+    // `…/bin/cordial-shell` gives `…/share/cordial/plugins`, which is
+    // correct for /usr, for /usr/local, for /app and for whatever temporary
+    // directory an AppImage mounted itself at.
     if let Ok(exe) = std::env::current_exe() {
         if let Some(prefix) = exe.parent().and_then(|bin| bin.parent()) {
             let beside = prefix.join("share/cordial/plugins");

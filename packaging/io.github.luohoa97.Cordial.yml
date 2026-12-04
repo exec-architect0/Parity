@@ -301,7 +301,7 @@ modules:
   # Boost and includes boost::icl and boost::variant. Neither SDK carries Boost
   # (freedesktop-sdk 25.08 has no boost element), and only the headers are
   # needed, so this copies them and builds nothing. 1.83.0 is the version the
-  # AppImage base (Ubuntu 24.04) and the VR work's measurements used. `cleanup`
+  # VR work's measurements used. `cleanup`
   # keeps every file out of the exported app: headers are a build input only.
   # Found by the `cordial` module through BOOST_ROOT below; checked with
   # CMake 4.3 configuring dynarmic against exactly this layout.

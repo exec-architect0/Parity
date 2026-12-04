@@ -16,8 +16,8 @@
   # image for one project's build dependency.
   #
   # `packages.default` / `packages.cordial` below is a separate concern: an
-  # actual installable Cordial for anyone on Nix, alongside the Flatpak,
-  # AppImage, deb, rpm and AUR builds. Verified on 2026-10-01: it builds from a
+  # actual installable Cordial for anyone on Nix, alongside the Flatpak, deb,
+  # rpm and AUR builds. Verified on 2026-10-01: it builds from a
   # local checkout (`nix build '.?submodules=1#cordial'`, x86_64-linux,
   # nixpkgs b4fd65b as pinned in flake.lock), `cordial --help` and
   # `--diagnostics` run from the output, `ldd` finds nothing missing, and

@@ -4,9 +4,8 @@
 //! **On most installs there is nothing to exec**, and that is not a gap in one
 //! distribution: `deno` is in Arch's `extra`, and it is in neither Fedora
 //! (`dnf5 list deno` on 44 returns nothing) nor Debian (its source index has no
-//! exact match). So the deb, the rpm, the AppImage and the Flatpak all ship a
-//! plugin system with no way to run a plugin, which is what users reported on
-//! 2026-09-02.
+//! exact match). So the deb, the rpm and the Flatpak all ship a plugin system
+//! with no way to run a plugin, which is what users reported on 2026-09-02.
 //!
 //! ## Why fetched rather than bundled
 //!
@@ -17,8 +16,7 @@
 //! has to provide it or plugins are permanently dead there.
 //!
 //! Given it must be provided somewhere, one mechanism beats four packaging
-//! changes: 39 MB fetched once covers Flatpak, AppImage, deb, rpm and a source
-//! build, where bundling adds ~40 MB compressed to each of four artifacts, puts
+//! changes: 39 MB fetched once covers Flatpak, deb, rpm and a source build, where bundling adds ~40 MB compressed to each of four artifacts, puts
 //! 91 MB on disk for the ones that install extracted, and turns a Deno CVE into
 //! four re-releases. Arch never fetches: its package is a real dependency and
 //! `PATH` is searched first.

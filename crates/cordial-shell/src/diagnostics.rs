@@ -4,12 +4,11 @@
 //! build number is the first thing anyone needs and the hardest thing for a
 //! user to find -- it is not in the window title, not in Settings, and the only
 //! place it was written down was a dotfile in a cache directory. The
-//! distribution and the package format matter because Cordial ships in five and
+//! distribution and the package format matter because Cordial ships in four and
 //! they fail differently: a `.deb` could not start on Ubuntu 24.04 at all
-//! until the GTK feature floor came down from 4.20 to 4.12, which the LTS's
-//! 4.14.5 clears (ADR-032), the AppImage's web view needs WebKitGTK on the
-//! host while the Flatpak carries its own, and one glibc symbol made the
-//! `.rpm` uninstallable on everything but rawhide. None of those is
+//! until the GTK feature floor came down from 4.20 to 4.12, the Flatpak
+//! carries its own WebKitGTK where a native package needs the host's, and one
+//! glibc symbol made the `.rpm` uninstallable on everything but rawhide. None of those is
 //! diagnosable from "it doesn't work on Linux".
 //!
 //! ## What it deliberately does not carry
@@ -67,7 +66,10 @@ fn install_method() -> String {
     }
     // The AppImage runtime sets this to the mounted image's path. Checked
     // before the package managers because an AppImage on a Fedora host would
-    // otherwise fall through to them and be reported as not-installed.
+    // otherwise fall through to them and be reported as not-installed. Cordial
+    // no longer builds one (ADR-070), but every AppImage released before that
+    // still starts, and a report from one should say so rather than say
+    // "unknown" -- this is the one AppImage path left with a caller.
     if std::env::var_os("APPIMAGE").is_some() {
         return "appimage".into();
     }

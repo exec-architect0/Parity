@@ -10,8 +10,8 @@
 //! Both were wrong, and wrong in a file whose own body says so.** That scheme
 //! made a tree whose manifest said 0.11.0 display the previous release, and
 //! nothing has read `CORDIAL_BUILD_VERSION` since it gave way to
-//! `CORDIAL_GIT_SHA` -- which build-appimage.sh, build-deb.sh, cordial.spec
-//! and flake.nix all set. The comments further down were right the whole time
+//! `CORDIAL_GIT_SHA` -- which build-deb.sh, cordial.spec and flake.nix all
+//! set. The comments further down were right the whole time
 //! this one contradicted them, which is the more expensive half of the
 //! mistake: a reader who stops at the header learns the opposite of the truth.
 

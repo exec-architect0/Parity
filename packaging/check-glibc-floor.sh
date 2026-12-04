@@ -9,9 +9,10 @@
 #
 #     nothing provides libm.so.6(GLIBC_2.43)(64bit) needed by cordial-0.10.0
 #
-# The AppImage had it too, and that one bundles no libc at all, so the format
+# The AppImage had it too, and that one bundled no libc at all, so the format
 # whose whole purpose is running anywhere would have run on Fedora 44 and
-# nothing else. Nobody noticed because every builder and every developer
+# nothing else. (That format is gone -- ADR-070 -- but the check is not about
+# it: the .rpm has the same problem and still ships.) Nobody noticed because every builder and every developer
 # machine was newer than every user.
 #
 # A version bump in a build container is invisible in a diff, arrives without
@@ -51,8 +52,8 @@ done
 if [ "$fail" -ne 0 ]; then
   cat >&2 <<'WHY'
 
-A symbol above the floor makes the .rpm uninstallable and the AppImage
-unportable. Two ways out, in order of preference:
+A symbol above the floor makes the .rpm uninstallable on anything older than
+its own builder. Two ways out, in order of preference:
 
   1. Stop using the symbol. It is usually one call, and usually a float
      variant of a maths function whose double version has been GLIBC_2.2.5

@@ -3,7 +3,7 @@
 // (0005 and 0006, on mcpelauncher-linker's nested bionic) and
 // crates/cordial-guest/build.rs (0007 and 0008, on dynarmic), so every route
 // that runs `cargo build` -- a checkout, `just`, CI, the Flatpak, the
-// AppImage, the AUR, rpm, deb and Nix builds -- compiles the same loader and
+// the AUR, rpm, deb and Nix builds -- compiles the same loader and
 // translator. Until this existed only tools/vr/build-aarch64.sh applied them,
 // and a plain `cargo build` produced a client that could not link the Quest
 // build at all.

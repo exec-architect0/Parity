@@ -594,7 +594,7 @@ fn spawn_one(
             // anyway, so the message a user got named no file and read as
             // a Cordial bug. It is worse than that: no packaging format
             // Cordial ships installs Deno -- not the deb, the rpm, either
-            // AUR package, the AppImage or the Flatpak -- so on a normal
+            // AUR package or the Flatpak -- so on a normal
             // install this is not an edge case, it is what happens to
             // everybody. It went unnoticed because the machine this was
             // written on has Deno from Homebrew.

@@ -138,14 +138,8 @@ A plain install lands on `stable`, which moves only when a release is tagged.
 flatpak install cordial io.github.luohoa97.Cordial//master
 ```
 
-**AppImage**, from the [releases page](https://github.com/luohoa97/cordial/releases).
-Newer and less proven than the Flatpak; its web-view path fix has been measured
-on a stand-in, not on a real machine without WebKitGTK, and not outside Fedora
-([`docs/install.md`](docs/install.md#appimage)):
-
-```bash
-chmod +x Cordial-*.AppImage && ./Cordial-*.AppImage   # -x86_64 or -aarch64
-```
+There is no AppImage: [`docs/install.md`](docs/install.md#there-is-no-appimage)
+says why.
 
 **Packages** on the releases page, each with a cosign signature:
 

@@ -4,7 +4,7 @@
 //! obvious answer and it is one `pkg-config` away from being impossible:
 //! `gtksourceview-5` is on neither this host nor the container the packages are
 //! built in, so adopting it adds a runtime dependency to the deb, the rpm, the
-//! Arch package, the AppImage and the Flatpak manifest -- five packaging files
+//! Arch package and the Flatpak manifest -- four packaging files
 //! and a new failure mode on every distribution -- to colour one text box.
 //! A FastFlags document is a flat JSON object of a few hundred lines at the
 //! outside, which a scanner handles in microseconds.
