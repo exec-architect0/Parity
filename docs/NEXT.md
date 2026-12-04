@@ -6177,6 +6177,14 @@ density 2 — extent 3200x1998 — and the nav rail measured 256 buffer pixels b
 before and after, so a resize changes the canvas without changing the interface's
 size. **Still `INFERRED`:** everything above is a 2x output; 1x and fractional
 compositor scales are covered by unit tests on the resolver and not by a run.
+The X11 arm was not run either, and the reason is worth writing down: the
+Flatpak manifest asks for `--socket=fallback-x11`, which Flatpak only connects
+when the app is not on Wayland, so on this Wayland-only host the sandbox has no
+X display to open — `failed to open display` even with `--socket=x11` forced on
+the command line. X11 is unchanged by construction rather than by measurement:
+`WindowHandle::engine_size` and `buffer_size` both return the geometry there, and
+the resolver gives it density 1 and buffer 1, which are the numbers those call
+sites passed before density existed.
 
 **The engine reads its density exactly once, and a resize does not make it read
 again.** Measured, not inferred: with a counter on every `DisplayMetrics`
