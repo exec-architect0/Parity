@@ -123,6 +123,28 @@ object and reports its absence instead of claiming the move. The client itself
 was not run for this change; the native backend and the socket handler were
 exercised separately.
 
+## The in-experience Output Device list is FMOD's, and it is one entry
+
+Roblox's **Settings → Audio → Output Device** inside an experience reads
+`Default (Android audio output)` and expands to a single `Android audio output`.
+That is not a framework call Cordial stubs out, and filling it in is not
+something the framework layer can do:
+
+- The name is FMOD's own for its Android output driver, compiled into
+  `libroblox.so`; it is FMOD's driver list being displayed, not a list Roblox
+  built by asking Android.
+- `libroblox.so` contains no `android/media/AudioManager` and no
+  `android/media/AudioDeviceInfo` class name at all, and none of
+  `AudioDeviceCallback` or `MediaRouter`. The nine `AudioManager` string hits are
+  WebRTC voice-chat sources (`Client/WebRTC/audio/src/android/...`).
+- The APK's four `AudioManager.getDevices` call sites are WebRTC voice-engine
+  logging and type checks, and Cordial does not run the dex anyway.
+
+Android has one audio route and its framework, not the app, chooses it, so a
+device list there has nothing to enumerate. On the desktop the choice the row
+would offer is `audio_output` above, in Cordial's own **Settings → Audio**,
+which lists real PipeWire sinks and moves the playing streams between them.
+
 ## Microphone
 
 `audio_input` is the output row's twin: **Settings → Audio → Microphone**, stored
@@ -206,6 +228,46 @@ once, unannounced ones not, files released, a second tick a no-op) and the switc
 changing in both directions after it was seeded. **No pad was attached for
 this, and the client was not run, so the engine's reaction to the disconnect is
 INFERRED** from its being the unplug path, not observed.
+
+## Fullscreen inside an experience
+
+Roblox's **Settings → Display & Graphics → Fullscreen**, the switch inside an
+experience, changes nothing about a Cordial window. On the build this was
+measured against (2.748.0.1527, signed in, in an experience) it also reaches
+nothing the engine owns, so there is no signal a framework layer could act on.
+Four channels were watched with the switch flipped both ways:
+
+- `GameActivity.setWindowFlags` — not called. `CORDIAL_TRACE_WINDOW_FLAGS=1`
+  prints every call, and printed the startup one and nothing else.
+- the app bridge — no `ToggleFullscreen` and no `FullscreenChanged`.
+- the engine's own log — no line at all in the window the flip happened in.
+- the engine's settings file — `GlobalBasicSettings_13.xml` was rewritten at
+  10:12:31 when the experience was left, and `Fullscreen` stayed `false`.
+
+**The fourth is the one that settles it, because it has a control inside the
+same session.** `PerformanceStatsVisible`, flipped beside the switch, *was*
+persisted by that same write — so the file is written for settings of this kind,
+the write is not late, and the Fullscreen switch is not a `UserGameSettings`
+property at all. It is also not honoured on the way back in: with the key set to
+`true` by hand before launch, the startup call was byte for byte the one made
+with it false, and no fullscreen request appeared.
+
+What Android does with the switch is Java's. `ExperienceSession.p0()` installs a
+system-UI-visibility listener and calls `H()`, `Y(int)` is the listener that
+calls it again when the bars come back, and `H()` is `View.setSystemUiVisibility`
+— read as call targets out of the APK's dex, not a decompilation. No desktop
+client runs Roblox's Java. Nor is there anything to answer on the engine's side:
+`setSystemUiVisibility`, `SYSTEM_UI_FLAG_FULLSCREEN`, `setDecorFitsSystemWindows`
+and `getWindowInsetsController` are each absent from `libroblox.so`'s strings, so
+the engine never asks the platform for immersive mode on any build.
+
+**So the switch cannot be honoured without engine introspection**, which
+[ADR-001](/adr/ADR-001-in-process-hooking) rules out permanently. Cordial's own
+fullscreen — F11, and `--fullscreen` at launch — is the control that works, and
+`docs/status.md` says so. The old trace line printed a second reading of
+`setWindowFlags`'s arguments on the theory that the switch might arrive that way;
+it never did, and AGDK's own body (`getWindow().setFlags(add, mask)`) settles the
+reading, so the extra number is gone.
 
 ## Title bar
 

@@ -32,8 +32,8 @@ expecting rough edges. What changed release by release is on the
 | Pointer capture in first person | Works | The cursor stays in the window |
 | Typing into text fields | Works | A GTK overlay draws the focused Android field live, with caret movement and Wayland IME preedit |
 | Window | Works | libadwaita header bar, engine as a subsurface |
-| Fullscreen | Works | F11 acts on the gameplay window, hides the title bar and persists per profile |
-| Audio | Works | Sound in an experience, from real play |
+| Fullscreen | Works | F11 acts on the gameplay window, hides the title bar and persists per profile. Roblox's own in-experience Fullscreen switch changes nothing here and is not a bug Cordial can fix: it is applied by Roblox's Java, which no desktop client runs ([ADR-044](/adr/ADR-044-settings-reach-a-running-game)) |
+| Audio | Works | Sound in an experience, from real play. The device is chosen in Cordial's Settings → Audio, not in Roblox's in-experience list, which is FMOD's single Android driver and cannot be longer ([ADR-044](/adr/ADR-044-settings-reach-a-running-game)) |
 | Voice chat | Works | In a real game on the 0.15.0 binary, joined by deep link and the game's own Connect control; details in [voice-dual-response](https://github.com/luohoa97/cordial/blob/main/docs/analysis/voice-dual-response.md) |
 | Feral GameMode | Works | Registered while the client runs |
 | Asset overlays | Works | Custom textures, sounds and fonts; non-destructive, remove the file and the original returns ([asset-overrides](/asset-overrides)) |
