@@ -174,13 +174,29 @@ public:
     /// **`mask` is applied as Android's `Window.setFlags` applies it** —
     /// `flags = (flags & ~mask) | (add & mask)` — rather than treating `add`
     /// as "turn on" and `mask` as "turn off". Those agree on leaving
-    /// fullscreen and disagree on entering it, and the disagreement matters:
-    /// on the startup call above the mask is zero, so the `Window.setFlags`
-    /// reading is "change nothing" (which is what a real device does) while
-    /// the other reading is "start in fullscreen", a behaviour change nobody
-    /// asked for. The trace below prints both readings, so a call from the
-    /// in-game switch that only makes sense under the other convention will
-    /// say so in its own line instead of being guessed at here.
+    /// fullscreen and disagree on entering it. AGDK's own body settles which
+    /// is right, read out of the APK's dex rather than recalled from the C
+    /// entry point's documentation: `getWindow().setFlags(add, mask)`. So the
+    /// startup call above passes a mask of zero and genuinely changes nothing,
+    /// which is what a real device does with it.
+    ///
+    /// **This method is not how Roblox's in-experience Fullscreen switch
+    /// reaches a device, and this comment used to say it was.** Measured on
+    /// 2.748.0.1527 with the trace on and that switch flipped both ways inside
+    /// an experience: no second call, no app-bridge notification, and no engine
+    /// log line. The channel that settles it is the engine's settings file,
+    /// because it has a control — `GlobalBasicSettings_13.xml` is rewritten
+    /// when an experience is left, `PerformanceStatsVisible` flipped beside the
+    /// switch was persisted by that write, and `Fullscreen` never was. On
+    /// Android the switch is applied by Roblox's Java
+    /// (`ExperienceSession.p0()` then `H()`, which is
+    /// `View.setSystemUiVisibility`), which no desktop client runs, and the
+    /// engine keeps no copy of it. The whole measurement, with the control, is
+    /// in `docs/adr/ADR-044-settings-reach-a-running-game.md`.
+    ///
+    /// So this sink still fires for any path that calls the method — the
+    /// startup call, and a build that asks this way — but the in-experience
+    /// switch is not one of them.
     ///
     /// `CORDIAL_TRACE_WINDOW_FLAGS=1` logs every call. The one-shot line is
     /// kept unconditional because it is the only durable record that the
@@ -205,19 +221,10 @@ public:
             (after & FLAG_FULLSCREEN) != 0 && (after & FLAG_FORCE_NOT_FULLSCREEN) == 0;
 
         if (trace || !reported.exchange(true)) {
-            // The second reading is `add` as "flags to add" and `mask` as
-            // "flags to remove", which is how the AGDK C entry point
-            // documents its two arguments. Printed rather than acted on; see
-            // this method's comment for why the `Window.setFlags` reading
-            // decides.
-            const jint add_remove = (before | add) & ~mask;
-            const bool add_remove_inside =
-                (add_remove & FLAG_FULLSCREEN) != 0
-                && (add_remove & FLAG_FORCE_NOT_FULLSCREEN) == 0;
             fprintf(stderr,
                     "[game_activity] setWindowFlags add=0x%x mask=0x%x -> flags 0x%x, "
-                    "fullscreen=%d (add/remove reading would say %d)%s\n",
-                    add, mask, after, inside ? 1 : 0, add_remove_inside ? 1 : 0,
+                    "fullscreen=%d%s\n",
+                    add, mask, after, inside ? 1 : 0,
                     trace ? "" : " [first call only; CORDIAL_TRACE_WINDOW_FLAGS=1 logs all]");
         }
 
