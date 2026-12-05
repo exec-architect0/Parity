@@ -434,13 +434,41 @@ public:
         // lists this class because Cordial registered it, not because anything
         // called it — and it is the difference between a device list that is
         // used and one that is merely correct.
+        //
+        // **`CORDIAL_TRACE_AUDIO_DEVICES=1` logs every call with the list it
+        // answered**, because the one-shot line cannot say whether the audio
+        // settings page asks a second time, and "the engine asked again and
+        // still showed nothing" is a different bug from "the engine never
+        // asked". The picker's own list is the thing under investigation;
+        // this is the instrument that separates those two.
         static bool announced = false;
-        if (!announced) {
-            announced = true;
-            std::fprintf(stderr,
-                "I/Cordial-Audio           AudioManager.getDevices(0x%X) called by the engine; "
-                "answering with %zu of %zu PipeWire device(s), default first.\n",
-                flags, chosen.size(), devices.size());
+        static const bool trace_devices = std::getenv("CORDIAL_TRACE_AUDIO_DEVICES") != nullptr;
+        if (!announced || trace_devices) {
+            if (!announced) {
+                announced = true;
+                std::fprintf(stderr,
+                    "I/Cordial-Audio           AudioManager.getDevices(0x%X) called by the engine; "
+                    "answering with %zu of %zu PipeWire device(s), default first.\n",
+                    flags, chosen.size(), devices.size());
+            }
+            if (trace_devices) {
+                std::fprintf(stderr,
+                    "I/Cordial-Audio           getDevices(0x%X) -> %zu device(s):\n",
+                    flags, chosen.size());
+                for (size_t i = 0; i < chosen.size(); ++i) {
+                    const AudioDeviceInfo* d = chosen[i].get();
+                    std::fprintf(stderr,
+                        "I/Cordial-Audio             [%zu] id=%d %s type=%d name='%s'\n", i,
+                        d ? d->id : -1, (d && d->source) ? "input " : "output",
+                        d ? d->type : -1, d ? d->productName.c_str() : "(null)");
+                }
+                if (chosen.empty()) {
+                    std::fprintf(stderr,
+                        "I/Cordial-Audio             (empty: PipeWire enumerated %zu device(s) and "
+                        "the flags asked for %s%s)\n", devices.size(),
+                        want_inputs ? "inputs " : "", want_outputs ? "outputs" : "");
+                }
+            }
         }
         return out;
     }

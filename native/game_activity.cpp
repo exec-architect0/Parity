@@ -155,26 +155,79 @@ public:
 /// `com.google.androidgamesdk.GameActivity`, as an object to pass as `thiz`.
 class GameActivity : public Object {
 public:
-    // Both genuine no-ops rather than missing hooks: the engine calls these
-    // as part of the same IME bring-up as `InputConnection` below
-    // (`setImeEditorInfoFields` right after constructing the editor info,
-    // `setWindowFlags` for soft-input-mode-style window flags), and an
-    // unresolved call here risks the same silent pending-exception hazard
-    // `NativeTextBoxInfo`'s doc comment describes — resolving is the point,
-    // not what either does with its arguments, which Cordial has no window
-    // manager flags or `EditorInfo` layout to apply.
     void setImeEditorInfoFields(ENV*, jint, jint, jint) {}
+
+    /// `setWindowFlags(int add, int mask)` — the engine's only way to ask the
+    /// platform for fullscreen, and the one that was silently wrong here.
+    ///
+    /// **The constant was 0x00040000, which is not `FLAG_FULLSCREEN`.** It is
+    /// `0x00000400` (`WindowManager.LayoutParams.FLAG_FULLSCREEN`), and the
+    /// engine's own startup call proves the difference is live: a signed-in
+    /// run of 2.748.0.1527 logs
+    ///
+    ///     [game_activity] setWindowFlags add=0x280480 mask=0x0
+    ///
+    /// whose fullscreen bit is the 0x400 in that word. With the old constant
+    /// `add & FLAG_FULLSCREEN` was always zero, so the sink below could never
+    /// fire and the in-game Fullscreen switch had nothing to reach.
+    ///
+    /// **`mask` is applied as Android's `Window.setFlags` applies it** —
+    /// `flags = (flags & ~mask) | (add & mask)` — rather than treating `add`
+    /// as "turn on" and `mask` as "turn off". Those agree on leaving
+    /// fullscreen and disagree on entering it, and the disagreement matters:
+    /// on the startup call above the mask is zero, so the `Window.setFlags`
+    /// reading is "change nothing" (which is what a real device does) while
+    /// the other reading is "start in fullscreen", a behaviour change nobody
+    /// asked for. The trace below prints both readings, so a call from the
+    /// in-game switch that only makes sense under the other convention will
+    /// say so in its own line instead of being guessed at here.
+    ///
+    /// `CORDIAL_TRACE_WINDOW_FLAGS=1` logs every call. The one-shot line is
+    /// kept unconditional because it is the only durable record that the
+    /// engine asks at all.
     void setWindowFlags(ENV*, jint add, jint mask) {
-        constexpr jint FLAG_FULLSCREEN = 0x00040000;
+        // AOSP's public constants. `FLAG_FULLSCREEN` = 0x400, and its
+        // documented opposite `FLAG_FORCE_NOT_FULLSCREEN` = 0x800, which the
+        // engine also passes on some paths.
+        constexpr jint FLAG_FULLSCREEN = 0x00000400;
+        constexpr jint FLAG_FORCE_NOT_FULLSCREEN = 0x00000800;
+
         static std::atomic<bool> reported{false};
-        if (!reported.exchange(true)) {
-            fprintf(stderr, "[game_activity] setWindowFlags add=0x%x mask=0x%x\n", add, mask);
+        static std::atomic<jint> current{0};
+        static const bool trace = std::getenv("CORDIAL_TRACE_WINDOW_FLAGS") != nullptr;
+
+        jint before = current.load(std::memory_order_relaxed);
+        jint after = (before & ~mask) | (add & mask);
+        current.store(after, std::memory_order_relaxed);
+        const bool was_inside =
+            (before & FLAG_FULLSCREEN) != 0 && (before & FLAG_FORCE_NOT_FULLSCREEN) == 0;
+        const bool inside =
+            (after & FLAG_FULLSCREEN) != 0 && (after & FLAG_FORCE_NOT_FULLSCREEN) == 0;
+
+        if (trace || !reported.exchange(true)) {
+            // The second reading is `add` as "flags to add" and `mask` as
+            // "flags to remove", which is how the AGDK C entry point
+            // documents its two arguments. Printed rather than acted on; see
+            // this method's comment for why the `Window.setFlags` reading
+            // decides.
+            const jint add_remove = (before | add) & ~mask;
+            const bool add_remove_inside =
+                (add_remove & FLAG_FULLSCREEN) != 0
+                && (add_remove & FLAG_FORCE_NOT_FULLSCREEN) == 0;
+            fprintf(stderr,
+                    "[game_activity] setWindowFlags add=0x%x mask=0x%x -> flags 0x%x, "
+                    "fullscreen=%d (add/remove reading would say %d)%s\n",
+                    add, mask, after, inside ? 1 : 0, add_remove_inside ? 1 : 0,
+                    trace ? "" : " [first call only; CORDIAL_TRACE_WINDOW_FLAGS=1 logs all]");
         }
-        const bool added = (add & FLAG_FULLSCREEN) != 0;
-        const bool removed = (mask & FLAG_FULLSCREEN) != 0;
-        if ((added || removed)) {
+
+        if (inside != was_inside) {
             if (auto* sink = g_window_flags_fullscreen_sink.load(std::memory_order_acquire)) {
-                sink(added && !removed ? 1 : 0);
+                sink(inside ? 1 : 0);
+            } else if (trace) {
+                fprintf(stderr,
+                        "[game_activity] setWindowFlags: no fullscreen sink is installed, so the "
+                        "change to %d went nowhere\n", inside ? 1 : 0);
             }
         }
     }
