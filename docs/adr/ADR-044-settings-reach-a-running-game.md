@@ -260,6 +260,29 @@ client runs Roblox's Java. Nor is there anything to answer on the engine's side:
 and `getWindowInsetsController` are each absent from `libroblox.so`'s strings, so
 the engine never asks the platform for immersive mode on any build.
 
+A fifth reading was taken because the switch visibly does something: the row
+flips to On and the page re-lays-out, which reads as the window twitching. That
+is the whole of it, and the engine's own log says why it is not more. Each flip
+on 2026-12-05 produced exactly one
+
+    Error: Maximum event re-entrancy depth exceeded for BindableEvent.Event
+    when calling anonymous function on line 542 in
+    CoreGui.RobloxGui.Modules.Settings.Pages.GameSettings
+
+in the same second as the click — 08:51:18Z, 04:21:48Z, 04:28:56Z and
+04:41:55Z, the first three bracketed by screenshots of the row itself and the
+fourth by the click that left the experience. The same message appears four
+times across three sessions on 2026-11-28, before any of this was being
+investigated and in sessions where Fullscreen was never touched, so it belongs
+to that settings page rather than to this switch. It is Roblox's own Lua, and
+there is nothing in it a framework layer could answer; reading what line 542
+does would mean decompiling Roblox code.
+
+It is also not evidence that the switch is broken. The row reading On is the
+page's own local state and says nothing about the platform, and the log shows
+that a click on this page costs the engine a Lua error and produces no platform
+call at all. The conclusion is the same with or without it.
+
 **So the switch cannot be honoured without engine introspection**, which
 [ADR-001](ADR-001-in-process-hooking.md) rules out permanently. Cordial's own
 fullscreen — F11, and `--fullscreen` at launch — is the control that works, and
