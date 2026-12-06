@@ -252,10 +252,17 @@ property at all. It is also not honoured on the way back in: with the key set to
 `true` by hand before launch, the startup call was byte for byte the one made
 with it false, and no fullscreen request appeared.
 
-What Android does with the switch is Java's. `ExperienceSession.p0()` installs a
-system-UI-visibility listener and calls `H()`, `Y(int)` is the listener that
-calls it again when the bars come back, and `H()` is `View.setSystemUiVisibility`
-— read as call targets out of the APK's dex, not a decompilation. No desktop
+What Android's window does is Java's, and it does not wait for this switch.
+`ExperienceSession.p0()` installs a system-UI-visibility listener and calls `H()`,
+`Y(int)` is the listener that calls it again when the bars come back, and `H()` is
+`View.setSystemUiVisibility` — read as call targets out of the APK's dex, not a
+decompilation. That is an activity keeping its own bars hidden; nothing in it asks
+the engine's Fullscreen row for permission, and the row's request does not reach it
+either — no APK file and neither CoreGui patch names the handler that request looks
+for, so the call is inert on every ABI this APK carries. **The phone has no windowed
+mode for the row to leave, which is why the same dead switch is invisible there and
+an error here — INFERRED**, because `FullscreenEnabler` is the half of the pair this
+build does not carry. No desktop
 client runs Roblox's Java. Nor is there anything to answer on the engine's side:
 `setSystemUiVisibility`, `SYSTEM_UI_FLAG_FULLSCREEN`, `setDecorFitsSystemWindows`
 and `getWindowInsetsController` are each absent from `libroblox.so`'s strings, so
