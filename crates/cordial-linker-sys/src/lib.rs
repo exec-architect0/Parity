@@ -806,6 +806,7 @@ pub mod game_activity {
             on_notification: Option<extern "C" fn(*const c_char, *const c_char)>,
         );
         fn cordial_window_flags_set_fullscreen_sink(on_change: Option<extern "C" fn(c_int)>);
+        fn cordial_legacy_stdio_set_line_sink(sink: Option<extern "C" fn(*const c_char)>);
         fn cordial_app_bridge_test_fire(kind: *const c_char, payload: *const c_char);
         fn cordial_report_battery_state_changed(
             f: *mut c_void,
@@ -1454,6 +1455,16 @@ pub mod game_activity {
         // SAFETY: the far side stores the pointer in an atomic and calls it
         // from the engine's thread; a null clears it.
         unsafe { cordial_window_flags_set_fullscreen_sink(on_change) }
+    }
+
+    /// Install the sink for lines the engine writes through its stdio shim,
+    /// or clear it with `None`. Called with the line NUL-terminated, valid
+    /// only for the call, on the writing thread — which for engine log lines
+    /// is the thread that produced them, at the moment of writing.
+    pub fn legacy_stdio_set_line_sink(sink: Option<extern "C" fn(*const c_char)>) {
+        // SAFETY: the far side stores the pointer in an atomic and calls it
+        // from whichever thread writes; a null clears it.
+        unsafe { cordial_legacy_stdio_set_line_sink(sink) }
     }
 
     /// Deliver an app-bridge notification the way the engine's own call would,

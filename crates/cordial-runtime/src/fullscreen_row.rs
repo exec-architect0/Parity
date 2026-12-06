@@ -9,51 +9,53 @@
 //! besides: the table, the handler interface and every offset involved move
 //! with each build.
 //!
-//! What the click does leave behind, every time and within the same second, is
-//! one line in the engine's own log: Roblox's event re-entrancy guard firing on
-//! the row's handler, because the handler writes back the index reality never
-//! confirmed (ADR-044 has the whole chain). The log lives in a directory the
-//! host owns, its format string is generic engine text, and the line names the
-//! settings page rather than a build-specific line number. That makes it the
-//! one indicator in the chain that is all three of visible without touching the
-//! engine, stable across builds, and — joined with the input this same process
-//! just forwarded — truthful about intent.
+//! What the click does leave behind, every time and synchronously, is one line
+//! from Roblox's event re-entrancy guard firing on the row's handler, because
+//! the handler writes back the index reality never confirmed (ADR-044 has the
+//! whole chain). The engine's file logger formats that line and hands it to
+//! `fputs` — a symbol Cordial's stdio shim already shadows for the engine — so
+//! the line can be observed in Cordial's own code at the moment it is written,
+//! on the thread that produced it. Reading it back from the log file instead
+//! was tried first and missed live: the line sits in stdio's buffer until a
+//! flush, by which time it can no longer be tied to the click that caused it.
+//! The shim delivery has no buffer and no polling interval in between.
 //!
-//! So this watcher tails the engine log, and when the guard's line appears
-//! within two seconds of forwarded input, it toggles Cordial's own fullscreen
-//! through the same funnel every other path uses. It toggles relative to
-//! Cordial's known window state rather than counting clicks, so an F11 press
-//! in between cannot desync it. The row's display stays wrong — the engine's
-//! state byte never moves, because nothing here writes to it — and that is
-//! accepted: peeking is the whole of the technique, and the window is the part
-//! a player can see.
+//! So the shim reports matching lines to this module, and when one follows
+//! forwarded input within two seconds the window toggles through the same
+//! funnel every other fullscreen path uses. It toggles relative to Cordial's
+//! known window state rather than counting clicks, so an F11 press in between
+//! cannot desync it. The row's display stays wrong — the engine's state byte
+//! never moves, because nothing here writes to it — and that is accepted:
+//! peeking is the whole of the technique, and the window is the part a player
+//! can see.
 //!
 //! If Roblox fixes the cyclic handler (their own fast flag,
 //! `FFlagFixCyclicFullscreenIndexEvent`, is written and default-off), the error
 //! stops appearing and this quietly stops working. That is the correct failure
 //! mode: degradation to today's behaviour, not a wrong fullscreen.
 //!
-//! `CORDIAL_FULLSCREEN_ROW=off` disables the watcher. It exists as the control
-//! that proves the watcher is what toggles the window, and as the escape hatch
+//! `CORDIAL_FULLSCREEN_ROW=off` disables the hook. It exists as the control
+//! that proves the hook is what toggles the window, and as the escape hatch
 //! if the correlation ever misfires on a build nobody has tested.
 
-use std::path::{Path, PathBuf};
+use std::ffi::c_char;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// How long after forwarded input an error line still counts as that input's
-/// consequence. The guard fires inside the same dispatch as the click, and the
-/// engine flushes its log promptly, so this is generous by an order of
-/// magnitude rather than tight.
+/// consequence. The guard fires inside the same dispatch as the click and the
+/// shim sees the line before that dispatch returns, so this is generous by
+/// orders of magnitude rather than tight.
 const CLICK_WINDOW_MS: u64 = 2_000;
 
-/// Minimum gap between toggles. One click produces one error line, but a file
-/// tailer must not let a repeated or split line double-toggle the window.
+/// Minimum gap between toggles. One click produces one error line, but the
+/// hook must not let a repeated line double-toggle the window.
 const DEBOUNCE_MS: u64 = 1_500;
 
 static START: OnceLock<Instant> = OnceLock::new();
 static LAST_INPUT_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_TOGGLE_MS: AtomicU64 = AtomicU64::new(0);
 
 fn now_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
@@ -78,8 +80,7 @@ fn is_row_click_error(line: &str) -> bool {
 
 /// Whether an error line seen at `now` should toggle: fresh input behind it,
 /// and no toggle moments ago. Zero timestamps are the uninitialised state and
-/// never pass, which is what keeps a log line from before any input — or one
-/// this watcher reads after a restart, if it ever did — from toggling.
+/// never pass, which is what keeps a stray line from toggling on its own.
 fn should_toggle(now: u64, last_input_ms: u64, last_toggle_ms: u64) -> bool {
     last_input_ms != 0
         && now.saturating_sub(last_input_ms) <= CLICK_WINDOW_MS
@@ -90,116 +91,46 @@ fn env_disabled() -> bool {
     std::env::var("CORDIAL_FULLSCREEN_ROW").is_ok_and(|v| v == "off")
 }
 
-/// The engine log this session is writing: the newest `.log` in the profile's
-/// log directory by modification time. The engine names one file per launch
-/// and touches it throughout, so newest-by-mtime tracks the live one without
-/// depending on its name shape.
-fn newest_log(dir: &Path) -> Option<PathBuf> {
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    for entry in std::fs::read_dir(dir).ok()? {
-        let Ok(entry) = entry else { continue };
-        let path = entry.path();
-        if path.extension().is_some_and(|e| e == "log") {
-            if let Ok(meta) = entry.metadata() {
-                if let Ok(modified) = meta.modified() {
-                    if best.as_ref().is_none_or(|(t, _)| modified > *t) {
-                        best = Some((modified, path));
-                    }
-                }
-            }
-        }
-    }
-    best.map(|(_, p)| p)
-}
-
-/// Start the watcher thread. Called once, at the same point the window-flags
-/// sink is installed, because both exist to answer the engine's fullscreen
-/// behaviour — one for the request the engine makes, this one for the request
-/// it drops.
-pub fn spawn(logs_dir: PathBuf) {
-    if env_disabled() {
-        eprintln!("[fullscreen-row] watcher disabled by CORDIAL_FULLSCREEN_ROW=off");
+/// The stdio shim's sink: called synchronously, on the engine thread that
+/// wrote the line, with a NUL-terminated copy valid only for the call. The
+/// C side has already matched the guard's wording and the settings page
+/// before paying for the copy, so most lines never reach here.
+extern "C" fn on_log_line(text: *const c_char) {
+    // SAFETY: the caller hands over a NUL-terminated string valid for the
+    // call, per `legacy_stdio_set_line_sink`'s contract.
+    let Some(text) = (unsafe { crate::ffi_util::borrow_request(text) }) else {
+        return;
+    };
+    let Ok(text) = text.to_str() else { return };
+    if !is_row_click_error(text) {
         return;
     }
-    let shown = logs_dir.display().to_string();
-    let spawned = std::thread::Builder::new()
-        .name("fullscreen-row-watch".into())
-        .spawn(move || watch(&logs_dir));
-    match spawned {
-        Ok(_) => eprintln!("[fullscreen-row] watching {shown} for the row's click error"),
-        Err(e) => eprintln!("[fullscreen-row] watcher did not start: {e}"),
+    let now = now_ms();
+    let last_toggle_ms = LAST_TOGGLE_MS.load(Ordering::Relaxed);
+    if !should_toggle(now, LAST_INPUT_MS.load(Ordering::Relaxed), last_toggle_ms) {
+        return;
     }
+    LAST_TOGGLE_MS.store(now, Ordering::Relaxed);
+    let on = !crate::android::backend_fullscreen_state();
+    eprintln!(
+        "[fullscreen-row] the Fullscreen row was clicked (engine re-entrancy error, \
+         forwarded input {0} ms ago); setting fullscreen {1}",
+        now.saturating_sub(LAST_INPUT_MS.load(Ordering::Relaxed)),
+        on
+    );
+    crate::android::backend_set_fullscreen(on);
 }
 
-fn watch(dir: &Path) {
-    // Start at the end of whatever log is current: lines from before this
-    // process existed describe clicks this process never forwarded, and
-    // toggling for them would be answering somebody else's session.
-    let mut current = newest_log(dir);
-    let mut offset: u64 = current
-        .as_ref()
-        .and_then(|p| std::fs::metadata(p).ok())
-        .map(|m| m.len())
-        .unwrap_or(0);
-    let mut last_toggle_ms: u64 = 0;
-
-    loop {
-        std::thread::sleep(Duration::from_millis(200));
-        let Some(path) = newest_log(dir) else { continue };
-        if current.as_ref() != Some(&path) {
-            current = Some(path.clone());
-            offset = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            continue;
-        }
-        let Ok(mut file) = std::fs::File::open(&path) else { continue };
-        let len = match std::fs::metadata(&path) {
-            Ok(m) => m.len(),
-            Err(_) => continue,
-        };
-        if len < offset {
-            offset = 0;
-        }
-        if len == offset {
-            continue;
-        }
-        use std::io::{Read, Seek, SeekFrom};
-        if file.seek(SeekFrom::Start(offset)).is_err() {
-            continue;
-        }
-        let mut buf = vec![0u8; (len - offset).min(1 << 20) as usize];
-        let Ok(read) = file.read(&mut buf) else { continue };
-        if read == 0 {
-            continue;
-        }
-        buf.truncate(read);
-        // Hold back a trailing partial line: advancing past half a line the
-        // engine has not finished writing could split the one line this
-        // watcher exists to see across two reads, and neither half matches.
-        let complete = match buf.iter().rposition(|b| *b == b'\n') {
-            Some(pos) => pos + 1,
-            None => continue,
-        };
-        let text = String::from_utf8_lossy(&buf[..complete]);
-        offset += complete as u64;
-        for line in text.lines() {
-            if !is_row_click_error(line) {
-                continue;
-            }
-            let now = now_ms();
-            if !should_toggle(now, LAST_INPUT_MS.load(Ordering::Relaxed), last_toggle_ms) {
-                continue;
-            }
-            last_toggle_ms = now;
-            let on = !crate::android::backend_fullscreen_state();
-            eprintln!(
-                "[fullscreen-row] the Fullscreen row was clicked (engine re-entrancy error, \
-                 forwarded input {0} ms ago); setting fullscreen {1}",
-                now.saturating_sub(LAST_INPUT_MS.load(Ordering::Relaxed)),
-                on
-            );
-            crate::android::backend_set_fullscreen(on);
-        }
+/// Install the hook. Called once, at the same point the window-flags sink is
+/// installed, because both exist to answer the engine's fullscreen behaviour —
+/// one for the request the engine makes, this one for the request it drops.
+pub fn install() {
+    if env_disabled() {
+        eprintln!("[fullscreen-row] hook disabled by CORDIAL_FULLSCREEN_ROW=off");
+        return;
     }
+    cordial_linker_sys::game_activity::legacy_stdio_set_line_sink(Some(on_log_line));
+    eprintln!("[fullscreen-row] hook installed on the stdio shim for the row's click error");
 }
 
 #[cfg(test)]

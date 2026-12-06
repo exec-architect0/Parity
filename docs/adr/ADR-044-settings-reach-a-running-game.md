@@ -320,10 +320,16 @@ row's reading, a click, and the byte after an F11 transition.
 
 **Actuation does not need any of that.** The click's one reliable trace is the
 re-entrancy error it leaves in the engine log — generic engine text naming the
-settings page, with no build-specific line number in the match — and the log
-sits in a directory the host owns. `crates/cordial-runtime/src/fullscreen_row.rs`
-tails it and toggles Cordial's own fullscreen, through the same funnel as F11,
-when the line appears within two seconds of input the same process forwarded.
+settings page, with no build-specific line number in the match. The engine's
+file logger hands each formatted line to `fputs`, a symbol Cordial's stdio
+shim (`native/legacy_stdio.cpp`) already shadows for the engine, so the line
+can be observed in Cordial's own code synchronously, on the thread that wrote
+it. Reading it back from the log file was tried first and missed live: stdio
+holds the line in its buffer until a flush, past the point where it can be
+tied to the click. The shim hook has no buffer in between.
+`crates/cordial-runtime/src/fullscreen_row.rs` toggles Cordial's own fullscreen,
+through the same funnel as F11, when the line follows forwarded input within
+two seconds.
 That conjunction is what makes it truthful: the error alone also appears in
 sessions where nobody can say a click happened, and a click alone says nothing
 about which control it landed on; together they identify this row's click and

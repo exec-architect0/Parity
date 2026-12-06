@@ -28,10 +28,13 @@
 // pointer that is not one of the three is not ours to interpret, and guessing at
 // one would turn a visible crash into a silent wrong answer.
 
+#define _GNU_SOURCE
 #include <cstdarg>
 #include <cstddef>
 #include <cstdio>
 #include <cstdint>
+#include <cstring>
+#include <atomic>
 
 extern "C" {
 
@@ -71,11 +74,51 @@ static FILE* translate(FILE* f) {
 // each of these shadows the host symbol for the engine only because Cordial's
 // symbol table resolves the engine's imports before the host's.
 
+/// Optional sink for engine log lines, installed by the host side. The
+/// engine's file logger formats each line and hands it to `fputs` here, which
+/// makes this the one place a log line can be observed at the moment it is
+/// written rather than whenever stdio's buffer happens to flush — a file
+/// reader downstream of that buffer sees the line seconds late, which is past
+/// the point where it can be correlated with the input that caused it. The
+/// sink receives a NUL-terminated copy valid only for the call, on the
+/// caller's thread.
+static std::atomic<void (*)(const char*)> g_line_sink{nullptr};
+
+extern "C" void cordial_legacy_stdio_set_line_sink(void (*sink)(const char*)) {
+    g_line_sink.store(sink, std::memory_order_release);
+}
+
+static void scan_line(const char* s, size_t n) {
+    auto* sink = g_line_sink.load(std::memory_order_acquire);
+    if (!sink || !s || n < 16) {
+        return;
+    }
+    // The second marker is the settings page the guard names. Both are
+    // present in every firing this exists for, in either of the two line
+    // numbers the page has worn, so neither build-specific detail is matched.
+    if (!memmem(s, n, "Maximum event re-entrancy depth exceeded", 40) ||
+        !memmem(s, n, "GameSettings", 12)) {
+        return;
+    }
+    // `fwrite` chunks need not be NUL-terminated; the sink's contract is a
+    // C string, so hand it a bounded copy rather than the caller's buffer.
+    thread_local char buf[8192];
+    size_t m = n < sizeof(buf) - 1 ? n : sizeof(buf) - 1;
+    memcpy(buf, s, m);
+    buf[m] = '\0';
+    sink(buf);
+}
+
 int cordial_legacy_fflush(FILE* f) { return fflush(translate(f)); }
 int cordial_legacy_fclose(FILE* f) { return fclose(translate(f)); }
 int cordial_legacy_fseek(FILE* f, long off, int whence) { return fseek(translate(f), off, whence); }
 long cordial_legacy_ftell(FILE* f) { return ftell(translate(f)); }
-int cordial_legacy_fputs(const char* s, FILE* f) { return fputs(s, translate(f)); }
+int cordial_legacy_fputs(const char* s, FILE* f) {
+    if (s) {
+        scan_line(s, strlen(s));
+    }
+    return fputs(s, translate(f));
+}
 int cordial_legacy_setvbuf(FILE* f, char* buf, int mode, size_t size) {
     return setvbuf(translate(f), buf, mode, size);
 }
@@ -83,6 +126,9 @@ size_t cordial_legacy_fread(void* p, size_t sz, size_t n, FILE* f) {
     return fread(p, sz, n, translate(f));
 }
 size_t cordial_legacy_fwrite(const void* p, size_t sz, size_t n, FILE* f) {
+    if (p && sz && n <= SIZE_MAX / sz) {
+        scan_line(static_cast<const char*>(p), sz * n);
+    }
     return fwrite(p, sz, n, translate(f));
 }
 
