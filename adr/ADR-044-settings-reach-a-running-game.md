@@ -293,6 +293,28 @@ could in principle be installed from outside the engine image, which is a host's
 job. Cordial's framework layer installs nothing of that kind, and inventing one
 would mean acting on a request the engine never made.
 
+**The state the row reads is a settings property, and its load path is the one
+stable channel found.** `UserGameSettings.Fullscreen` is a `Data` property whose
+value is the byte at `+0x161` of the settings singleton: the `InFullScreen()`
+getter at `0x24e075c` returns it, the reflecting setter at `0x59ec602` writes it
+and fires the change event, and the descriptor setter at `0x59e7a08` compares
+against it before forwarding. The property registers at `0x1d66adc` under the
+name at `0x4b98dc` with that same getter, and the settings save path reads the
+byte back out (two readers, `0x59eaccc` and `0x59ebd5d`) — which is the
+`<bool name="Fullscreen">` line in `GlobalBasicSettings_13.xml`. Loading runs
+through the descriptor, so the file the host already owns is a truthful mirror
+input: write the key, and the engine's own deserialisation carries it into the
+byte the row reads. **That it does so is INFERRED from the descriptor mechanism,
+not measured** — the earlier hand-set test only watched window flags, which the
+load path never touches. The JNI route is closed statically as well as by
+measurement: the `0x280480` flags word occurs once in the image, at `0x2ca2d55`,
+passed with a zero mask by activity bring-up code, and no other site constructs
+window flags. Reading the byte at runtime would tell the truth but not stably —
+`+0x161` is a layout offset in a stripped binary and moves whenever the struct
+does — while the XML key is a public serialisation format that has not changed
+its version in years. Experiments outstanding: key true at launch, then the
+row's reading, a click, and the byte after an F11 transition.
+
 A fifth reading was taken because the switch visibly does something: the row
 flips to On and the page re-lays-out, which reads as the window twitching. That
 is the whole of it, and the engine's own log says why it is not more. Each flip
