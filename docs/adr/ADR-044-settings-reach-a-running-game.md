@@ -288,28 +288,60 @@ reading, so the extra number is gone.
 
 ### What that error is, and whose it is
 
-The message is Luau's own re-entrancy guard. `ScriptContext` refuses to dispatch
-an event more than a fixed number of levels deep, and says so when a handler sets
-off the event it is handling. The handler here is the Fullscreen row's own
-callback: an anonymous function defined at line 530 of
+The message is Roblox's own event re-entrancy guard. Its format string,
+`Maximum event re-entrancy depth exceeded for {}.{} when calling {} on line {} in
+{}`, sits at `0x36fda4` in this build's `libroblox.so` and is raised from two
+sites in one function, `0x44cc050` and `0x44cdc56`, both of which adjust a depth
+counter at `+0x80` of the scheduler state as they enter and leave.
+Nothing in Cordial appears anywhere in that path.
+
+The handler it names is the Fullscreen row's own callback, and the bytecode says
+exactly what that callback is attached to. `createGraphicsOptions` — line 530 of
 `CoreGui.RobloxGui.Modules.Settings.Pages.GameSettings` in the CoreGui this
-build carries, and twelve lines further down in the revision two 2026-12-05
-sessions fetched instead, which is the whole of the 530-versus-542 difference —
-both lines appear on the same day. It is built by `createGraphicsOptions`, which
-adds a row named "Fullscreen" as a two-state Selector (`On`/`Off`), names its
-parts `FullscreenFrame`, `FullscreenLabel` and `FullscreenEnabler`, and connects
-both `IndexChanged` and `FullscreenChanged`; the callback itself names
-`InFullScreen`, `ToggleFullscreen`, `FullscreenEnabler`, `GetSelectedIndex`,
-`SetSelectionIndex` and `spawn`.
+build carries — reads `FullscreenEnabler.IndexChanged` and connects the closure
+defined on that same line, capturing seven values into it; twelve lines further
+down, on 563, it reads `FullscreenEnabler.FullscreenChanged` and connects a
+second closure capturing three. Both handlers therefore hang off the one object,
+and both write the index that object reports:
+
+- the `IndexChanged` closure calls `ToggleFullscreen`, then
+  `FullscreenEnabler:GetSelectedIndex()`, then `SetSelectionIndex` with `1.0` or
+  `2.0` according to which branch it took, then `spawn`s a small closure of its
+  own;
+- the `FullscreenChanged` closure calls `GetSelectedIndex`, then
+  `SetSelectionIndex` twice over, then reports to analytics
+  (`AnalyticsFullscreenModeName`, `SetRBXEventStream`).
+
+Writing the index from inside the event that announces the index is the cycle.
+`SetSelectionIndex` fires `IndexChanged` again before the first dispatch has
+returned, so the stack grows a level per round and the guard trips — which is
+why one click produces the error every time rather than degrading over several.
+The guard names `BindableEvent.Event`, an engine object rather than a Lua
+signal, so the re-entry is on that object's own connection. **That last edge —
+the enabler's setter firing on every write — is INFERRED**: `FullscreenEnabler`
+lives in a CorePackage this CoreGui does not carry, and the bytecode above only
+shows that the write happens from inside the handler.
+
+That reading does not come from opcode numbers. The VM renumbers them per build,
+so each instruction here was identified by what it does with the constant table —
+`GETIMPORT` by its import constant, `NEWCLOSURE` by its closure constant, and the
+named calls by the string index in the following word — with `RETURN` the only
+opcode pinned, at 130 in every proto.
 
 Roblox names the defect too. The same page's flags module defines a fast flag,
 `FixCyclicFullscreenIndexEvent`, with a default of `false`, and this profile's
 `flag_cache.dat` carries no server value for it, so the unfixed path is what
-runs. A handler that writes the row's index back from inside the event reporting
-a change is the cycle, and **that reading is INFERRED** from the constants: the
-instruction stream cannot be decoded without Roblox's opcode table, because their
-VM renumbers opcodes — every proto in the shipped bytecode ends in a word whose
-low byte is 130, where upstream Luau's `RETURN` is 21.
+runs.
+
+The 530-versus-542 difference is not a fix. The revision two 2026-12-05 sessions
+fetched is compiled with coverage counters — one single-word `COVERAGE`
+instruction per statement, which is why this handler went from 89 words to 103 —
+and its source gained twelve lines above the handler (ten before line 150, two
+more before line 350), shifting every linedefined by that much. The handler's own
+instructions are identical in the two revisions. Both were seen raising on the
+same days: 530 at `09:22:24`, `10:55:51`, `10:56:08`, `10:56:27` and `12:05:42`
+on 2026-11-28 and again at `04:28:56` and `04:41:55` on 2026-12-05, 542 at
+`04:21:48` and `08:51:18` on 2026-12-05.
 
 None of it is a framework question. The error is thrown inside Roblox's Lua
 before any platform call, and the one channel this row would use — the app
