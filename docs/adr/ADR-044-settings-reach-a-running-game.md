@@ -260,6 +260,31 @@ client runs Roblox's Java. Nor is there anything to answer on the engine's side:
 and `getWindowInsetsController` are each absent from `libroblox.so`'s strings, so
 the engine never asks the platform for immersive mode on any build.
 
+**The engine's own `ToggleFullscreen` is a lookup that nothing fills.** Lua asks
+for fullscreen through exactly one member in this build — `GuiService:ToggleFullscreen`,
+`RobloxScriptSecurity`, no arguments, no return — and its implementation is not a
+platform call at all. It builds the string `ToggleFullScreen` and keys a handler
+table at `+0x848` of a process-wide singleton with it. Nothing in `libroblox.so`
+installs a handler under that name: the literal occurs twice in the 118 MB image,
+once as that lookup key at `0x50a640` and once inside the texture path
+`rbxasset://textures/ui/ToggleFullScreen_ds.png` at `0x5720dd`. A missing entry is
+not an error there — the function takes its early exit and returns — which is why
+every channel above reads the same whether the switch is flipped or not, and why
+the row's read-back can never change.
+
+The member was found rather than recalled. Its name sits at `0x3531f3`, registered
+by the static block at `0x1e99d95` alongside the rest of `GuiService`'s members with
+the implementation pointer `0x47dbdaa`; the registrar stores that pointer at `+0xa8`
+of the descriptor. `ToggleFullscreen` differs from its neighbours only in being the
+one member whose body consults a host table.
+
+Two things this does not settle, and they are why the row's route to that member is
+still INFERRED. `FullscreenEnabler` is a CorePackage the shipped CoreGui does not
+carry, so the `ToggleFullscreen` the row calls cannot be read here; and a handler
+could in principle be installed from outside the engine image, which is a host's
+job. Cordial's framework layer installs nothing of that kind, and inventing one
+would mean acting on a request the engine never made.
+
 A fifth reading was taken because the switch visibly does something: the row
 flips to On and the page re-lays-out, which reads as the window twitching. That
 is the whole of it, and the engine's own log says why it is not more. Each flip
