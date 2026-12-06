@@ -272,17 +272,12 @@ on 2026-12-05 produced exactly one
 
 in the same second as the click — 08:51:18Z, 04:21:48Z, 04:28:56Z and
 04:41:55Z, the first three bracketed by screenshots of the row itself and the
-fourth by the click that left the experience. The same message appears four
+fourth by the click that left the experience. The same message appears five
 times across three sessions on 2026-11-28, before any of this was being
 investigated and in sessions where Fullscreen was never touched, so it belongs
-to that settings page rather than to this switch. It is Roblox's own Lua, and
-there is nothing in it a framework layer could answer; reading what line 542
-does would mean decompiling Roblox code.
-
-It is also not evidence that the switch is broken. The row reading On is the
-page's own local state and says nothing about the platform, and the log shows
-that a click on this page costs the engine a Lua error and produces no platform
-call at all. The conclusion is the same with or without it.
+to that settings page rather than to this switch. It is also not evidence that
+the switch is broken: the row reading On is the page's own local state and says
+nothing about the platform, and a click on it produces no platform call at all.
 
 **So the switch cannot be honoured without engine introspection**, which
 [ADR-001](/adr/ADR-001-in-process-hooking) rules out permanently. Cordial's own
@@ -291,6 +286,39 @@ fullscreen — F11, and `--fullscreen` at launch — is the control that works, 
 `setWindowFlags`'s arguments on the theory that the switch might arrive that way;
 it never did, and AGDK's own body (`getWindow().setFlags(add, mask)`) settles the
 reading, so the extra number is gone.
+
+### What that error is, and whose it is
+
+The message is Luau's own re-entrancy guard. `ScriptContext` refuses to dispatch
+an event more than a fixed number of levels deep, and says so when a handler sets
+off the event it is handling. The handler here is the Fullscreen row's own
+callback: an anonymous function defined at line 530 of
+`CoreGui.RobloxGui.Modules.Settings.Pages.GameSettings` in the CoreGui this
+build carries, and twelve lines further down in the revision two 2026-12-05
+sessions fetched instead, which is the whole of the 530-versus-542 difference —
+both lines appear on the same day. It is built by `createGraphicsOptions`, which
+adds a row named "Fullscreen" as a two-state Selector (`On`/`Off`), names its
+parts `FullscreenFrame`, `FullscreenLabel` and `FullscreenEnabler`, and connects
+both `IndexChanged` and `FullscreenChanged`; the callback itself names
+`InFullScreen`, `ToggleFullscreen`, `FullscreenEnabler`, `GetSelectedIndex`,
+`SetSelectionIndex` and `spawn`.
+
+Roblox names the defect too. The same page's flags module defines a fast flag,
+`FixCyclicFullscreenIndexEvent`, with a default of `false`, and this profile's
+`flag_cache.dat` carries no server value for it, so the unfixed path is what
+runs. A handler that writes the row's index back from inside the event reporting
+a change is the cycle, and **that reading is INFERRED** from the constants: the
+instruction stream cannot be decoded without Roblox's opcode table, because their
+VM renumbers opcodes — every proto in the shipped bytecode ends in a word whose
+low byte is 130, where upstream Luau's `RETURN` is 21.
+
+None of it is a framework question. The error is thrown inside Roblox's Lua
+before any platform call, and the one channel this row would use — the app
+bridge's `ToggleFullscreen` and `FullscreenChanged` — was watched with the switch
+flipped both ways and carried nothing. Turning the fix on would mean writing an
+engine fast flag from outside, which is the introspection
+[ADR-001](/adr/ADR-001-in-process-hooking) rules out. It is Roblox's bug, and their
+flag for it is already written.
 
 ## Title bar
 
