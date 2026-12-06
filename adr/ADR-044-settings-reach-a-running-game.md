@@ -319,6 +319,24 @@ does — while the XML key is a public serialisation format that has not changed
 its version in years. Experiments outstanding: key true at launch, then the
 row's reading, a click, and the byte after an F11 transition.
 
+**Actuation does not need any of that.** The click's one reliable trace is the
+re-entrancy error it leaves in the engine log — generic engine text naming the
+settings page, with no build-specific line number in the match — and the log
+sits in a directory the host owns. `crates/cordial-runtime/src/fullscreen_row.rs`
+tails it and toggles Cordial's own fullscreen, through the same funnel as F11,
+when the line appears within two seconds of input the same process forwarded.
+That conjunction is what makes it truthful: the error alone also appears in
+sessions where nobody can say a click happened, and a click alone says nothing
+about which control it landed on; together they identify this row's click and
+nothing else seen in the logs. It toggles relative to Cordial's known state, so
+nothing can desync it, and it writes nothing to the engine — the row's own
+indicator stays wrong, which is accepted. If Roblox ever ships their fix flag
+as a server value, the error stops and the watcher stops with it, degrading to
+exactly today's behaviour. `CORDIAL_FULLSCREEN_ROW=off` disables it and is the
+control for measuring it. **INFERRED until run live:** the correlation is built
+from nine logged occurrences and the click's dispatch path, not yet from a
+click made under the watcher.
+
 A fifth reading was taken because the switch visibly does something: the row
 flips to On and the page re-lays-out, which reads as the window twitching. That
 is the whole of it, and the engine's own log says why it is not more. Each flip
