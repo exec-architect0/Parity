@@ -310,8 +310,15 @@ to that settings page rather than to this switch. It is also not evidence that
 the switch is broken: the row reading On is the page's own local state and says
 nothing about the platform, and a click on it produces no platform call at all.
 
-**So the switch cannot be honoured without engine introspection**, which
-[ADR-001](ADR-001-in-process-hooking.md) rules out permanently. Cordial's own
+**So the switch cannot be honoured without writing into engine state** —
+installing a handler in that table, or patching the lookup that finds none —
+which [ADR-001](ADR-001-in-process-hooking.md) rules out permanently. Reading
+that state is a different matter and is not ruled out: observing a running
+binary is established practice here, from the debugger attach in
+[cordial_backtrace](ADR-019-development-control-surface.md) to this section's
+own disassembly. A read alone buys nothing toward honouring the switch,
+because the byte it would read, `+0x161` of the same singleton, is the state
+the missing handler never changes. Cordial's own
 fullscreen — F11, and `--fullscreen` at launch — is the control that works, and
 `docs/status.md` says so. The old trace line printed a second reading of
 `setWindowFlags`'s arguments on the theory that the switch might arrive that way;
@@ -378,10 +385,12 @@ on 2026-11-28 and again at `04:28:56` and `04:41:55` on 2026-12-05, 542 at
 None of it is a framework question. The error is thrown inside Roblox's Lua
 before any platform call, and the one channel this row would use — the app
 bridge's `ToggleFullscreen` and `FullscreenChanged` — was watched with the switch
-flipped both ways and carried nothing. Turning the fix on would mean writing an
-engine fast flag from outside, which is the introspection
-[ADR-001](ADR-001-in-process-hooking.md) rules out. It is Roblox's bug, and their
-flag for it is already written.
+flipped both ways and carried nothing. Turning the fix on would mean setting
+`FFlagFixCyclicFullscreenIndexEvent` in the client settings file, which is
+the framework layer doing what it already does for every flag — not
+introspection, and not an ADR-001 question. Whether a local value survives
+the server's flag value for this flag is unmeasured. It is Roblox's bug, and
+their flag for it is already written.
 
 ## Title bar
 
