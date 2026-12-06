@@ -306,7 +306,11 @@ through the descriptor, so the file the host already owns is a truthful mirror
 input: write the key, and the engine's own deserialisation carries it into the
 byte the row reads. **That it does so is INFERRED from the descriptor mechanism,
 not measured** — the earlier hand-set test only watched window flags, which the
-load path never touches. The JNI route is closed statically as well as by
+load path never touches. The inference is nevertheless the only one available:
+the reflecting setter has no direct callers and no data pointers in the image,
+and the settings cluster function (`0x59ea26a`, modes 3 and 4) only reads the
+byte, in both modes, to write documents — so no other writer exists for a load
+to use. The JNI route is closed statically as well as by
 measurement: the `0x280480` flags word occurs once in the image, at `0x2ca2d55`,
 passed with a zero mask by activity bring-up code, and no other site constructs
 window flags. Reading the byte at runtime would tell the truth but not stably —
