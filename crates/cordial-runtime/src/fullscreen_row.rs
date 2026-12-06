@@ -121,11 +121,12 @@ pub fn spawn(logs_dir: PathBuf) {
         eprintln!("[fullscreen-row] watcher disabled by CORDIAL_FULLSCREEN_ROW=off");
         return;
     }
+    let shown = logs_dir.display().to_string();
     let spawned = std::thread::Builder::new()
         .name("fullscreen-row-watch".into())
         .spawn(move || watch(&logs_dir));
     match spawned {
-        Ok(_) => eprintln!("[fullscreen-row] watching {} for the row's click error", logs_dir.display()),
+        Ok(_) => eprintln!("[fullscreen-row] watching {shown} for the row's click error"),
         Err(e) => eprintln!("[fullscreen-row] watcher did not start: {e}"),
     }
 }
