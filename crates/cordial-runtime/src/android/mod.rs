@@ -45,6 +45,22 @@ use std::sync::OnceLock;
 
 static TRACE: AtomicBool = AtomicBool::new(false);
 
+/// The last fullscreen state this funnel was asked for, from any caller: the
+/// engine's window-flags sink, the control socket, the app bridge, or the
+/// Fullscreen-row watcher (`crate::fullscreen_row`). Kept here, at the one
+/// place every path already passes through, so a reader toggling relative to
+/// the window asks the window's own record rather than counting requests —
+/// a count desyncs the first time anything else changes the state.
+static FULLSCREEN_STATE: AtomicBool = AtomicBool::new(false);
+
+/// Whether the last fullscreen request through [`backend_set_fullscreen`] was
+/// for fullscreen. This is what was asked for, which is the only state a
+/// toggle needs; whether the compositor has finished applying it is a
+/// rendering question, not a toggling one.
+pub fn backend_fullscreen_state() -> bool {
+    FULLSCREEN_STATE.load(Ordering::Relaxed)
+}
+
 /// Log every Android API call. AGDK's `initializeNativeCode` returns a bare 0 on
 /// failure with nothing logged, so the only way to find where it stopped is to
 /// watch which of these it reached.
@@ -269,6 +285,7 @@ pub fn backend_instr_geometry() -> String {
 
 /// TEMPORARY INSTRUMENTATION -- not for commit.
 pub fn backend_set_fullscreen(on: bool) {
+    FULLSCREEN_STATE.store(on, Ordering::Relaxed);
     match backend() {
         Backend::Wayland => wayland::instr_set_fullscreen(on),
         // X11 too, and only because a Wayland surface cannot be photographed

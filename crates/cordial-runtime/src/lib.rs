@@ -41,6 +41,7 @@ pub mod elf;
 // for them. See ADR-036.
 mod ffi_util;
 pub mod flag_reapply;
+pub mod fullscreen_row;
 mod flog_shape;
 pub mod flags;
 pub mod graphics;

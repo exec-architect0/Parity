@@ -32,7 +32,7 @@ expecting rough edges. What changed release by release is on the
 | Pointer capture in first person | Works | The cursor stays in the window |
 | Typing into text fields | Works | A GTK overlay draws the focused Android field live, with caret movement and Wayland IME preedit |
 | Window | Works | libadwaita header bar, engine as a subsurface |
-| Fullscreen | Works | F11 acts on the gameplay window, hides the title bar and persists per profile. Roblox's own in-experience Fullscreen switch changes nothing here and is not a bug Cordial can fix: the engine's `GuiService:ToggleFullscreen` asks a host handler that nothing registers, so the call returns having changed nothing, and clicking it only costs the engine one of Roblox's own Lua errors ([ADR-044](adr/ADR-044-settings-reach-a-running-game.md)) |
+| Fullscreen | Works | F11 acts on the gameplay window, hides the title bar and persists per profile. Roblox's own in-experience Fullscreen switch toggles it too, through a watcher on the error its click leaves in the engine log — the engine's own request goes to a host handler nothing registers, so the row's indicator stays wrong while the window follows (live behaviour unverified, see [ADR-044](adr/ADR-044-settings-reach-a-running-game.md)) |
 | Audio | Works | Sound in an experience, from real play. The device is chosen in Cordial's Settings → Audio, not in Roblox's in-experience list, which is FMOD's single Android driver and cannot be longer ([ADR-044](adr/ADR-044-settings-reach-a-running-game.md)) |
 | Voice chat | Works | In a real game on the 0.15.0 binary, joined by deep link and the game's own Connect control; details in [voice-dual-response](analysis/voice-dual-response.md) |
 | Feral GameMode | Works | Registered while the client runs |

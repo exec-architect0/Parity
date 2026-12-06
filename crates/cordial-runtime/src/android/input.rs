@@ -758,6 +758,7 @@ pub fn set_pass_input_native(native: *mut c_void) {
 /// separately through `onSurfaceChangedNative`, so carrying it per event rather
 /// than assuming it keeps a resize from silently rescaling every touch.
 pub fn touch_down(handle: i64, platform_id: i64, x: f32, y: f32, surface: (i32, i32), time_ms: i64) {
+    crate::fullscreen_row::note_input();
     if no_touch() {
         return;
     }
@@ -1581,6 +1582,7 @@ fn pump_phase_sentence(gap_ms: u64, gtk_ms: u64, total_ms: u64) -> String {
     )
 }
 pub fn pass_key_event(down: bool, evdev_code: i32, modifiers: i32) {
+    crate::fullscreen_row::note_input();
     if no_pass_key() {
         return;
     }
@@ -2547,6 +2549,7 @@ pub fn pass_mouse_move_delta(x: f32, y: f32, dx: f32, dy: f32) {
 /// never reports a right button cannot turn its camera with the mouse however
 /// well the rest of the path works.
 pub fn pass_mouse_button(x: f32, y: f32, down: bool, android_button: i32) {
+    crate::fullscreen_row::note_input();
     let Some(button) = roblox_mouse_button(android_button) else {
         return;
     };
