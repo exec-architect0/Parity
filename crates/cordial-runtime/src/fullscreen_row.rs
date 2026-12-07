@@ -57,7 +57,7 @@ static START: OnceLock<Instant> = OnceLock::new();
 static LAST_INPUT_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_TOGGLE_MS: AtomicU64 = AtomicU64::new(0);
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
@@ -102,6 +102,12 @@ extern "C" fn on_log_line(text: *const c_char) {
         return;
     };
     let Ok(text) = text.to_str() else { return };
+    // Single-path rule: once the registered handler is armed it answers the
+    // click itself (and the error may not even fire). Toggling here as well
+    // would flip the window twice per click.
+    if crate::fullscreen_handler::is_armed() {
+        return;
+    }
     if !is_row_click_error(text) {
         return;
     }

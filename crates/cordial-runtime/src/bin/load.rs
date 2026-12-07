@@ -4498,9 +4498,13 @@ fn main() -> ExitCode {
                                         linker::game_activity::window_flags_set_fullscreen_sink(Some(window_flags_fullscreen));
                                         // The other fullscreen door: the in-experience
                                         // row's request never reaches that sink (its
-                                        // handler lookup misses), so the hook answers
-                                        // the error the click leaves in the engine's
-                                        // log stream instead. See `fullscreen_row`.
+                                        // handler lookup misses), so two fallbacks answer
+                                        // it instead — the registered handler
+                                        // (`fullscreen_handler`, the designed path) and,
+                                        // until that arms, the log-line hook
+                                        // (`fullscreen_row`), which stands down once the
+                                        // handler is armed so a click never toggles twice.
+                                        cordial_runtime::fullscreen_handler::install();
                                         cordial_runtime::fullscreen_row::install();
                                         if let Some(f) = lib.symbol(
                                             "Java_com_roblox_engine_jni_NativeGLInterface_nativeAppBridgeV2InitWithParams",
