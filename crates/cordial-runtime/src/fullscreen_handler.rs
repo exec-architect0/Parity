@@ -845,7 +845,14 @@ fn log_disabled(stage: &str, reason: &str) {
 enum ManagerScan {
     Found(usize, usize),
     Ambiguous,
-    NotYet,
+    NotYet(String),
+}
+
+fn in_writable(ranges: &[Range], va: usize, len: usize) -> bool {
+    ranges
+        .iter()
+        .filter(|r| r.write)
+        .any(|r| va >= r.start && va.saturating_add(len) <= r.end)
 }
 
 /// Scan writable file-backed globals for a manager pointer: a distinct
@@ -855,6 +862,9 @@ enum ManagerScan {
 /// in several globals are one candidate, not ambiguity.
 fn find_manager(ranges: &[Range], map_disp: u32) -> ManagerScan {
     let mut found: Option<(usize, usize)> = None;
+    let (mut n_cand, mut n_wrapper, mut n_table, mut n_chain, mut n_lf) =
+        (0u64, 0u64, 0u64, 0u64, 0u64);
+    let mut first_lf_bits = 0u32;
     for r in ranges.iter().filter(|r| r.write && r.file_backed) {
         let bytes = r.slice();
         let mut at = 0usize;
@@ -864,21 +874,34 @@ fn find_manager(ranges: &[Range], map_disp: u32) -> ManagerScan {
             if cand == 0 || found.is_some_and(|(m, _)| m == cand) {
                 continue;
             }
+            // The manager object itself lives in writable memory (heap or
+            // .data); text/rodata pointers cannot be it. This pre-filter
+            // keeps the safe-read path for plausible candidates only.
+            if !in_writable(ranges, cand, 8) {
+                continue;
+            }
+            n_cand += 1;
             let Some(wrapper) = read_usize(ranges, cand.wrapping_add(map_disp as usize)) else {
                 continue;
             };
             if wrapper == 0 || !in_ranges(ranges, wrapper, 0x60) {
                 continue;
             }
+            n_wrapper += 1;
             let Some(tv) = table_view(ranges, wrapper + 8) else { continue };
+            n_table += 1;
             if count_chain(ranges, tv.first_node, tv.elements + 2) != Some(tv.elements) {
                 continue;
             }
+            n_chain += 1;
             // A constructed hash table carries its default load factor
             // (exactly 1.0 while still empty); zeroed foreign structs read
             // 0.0 here and are the common false positive behind this scan.
-            let lf_ok = read_usize(ranges, wrapper + 8 + 0x20).is_some_and(|v| {
-                let bits = (v & 0xffff_ffff) as u32;
+            let lf_bits = read_usize(ranges, wrapper + 8 + 0x20).map(|v| (v & 0xffff_ffff) as u32);
+            if first_lf_bits == 0 {
+                first_lf_bits = lf_bits.unwrap_or(0);
+            }
+            let lf_ok = lf_bits.is_some_and(|bits| {
                 if tv.count == 0 {
                     bits == 0x3f80_0000
                 } else {
@@ -888,6 +911,7 @@ fn find_manager(ranges: &[Range], map_disp: u32) -> ManagerScan {
             if !lf_ok {
                 continue;
             }
+            n_lf += 1;
             if tv.count == 0 && read_usize(ranges, wrapper + 0x58) != Some(0) {
                 continue;
             }
@@ -899,7 +923,9 @@ fn find_manager(ranges: &[Range], map_disp: u32) -> ManagerScan {
     }
     match found {
         Some((m, w)) => ManagerScan::Found(m, w),
-        None => ManagerScan::NotYet,
+        None => ManagerScan::NotYet(format!(
+            "cand={n_cand} wrap={n_wrapper} table={n_table} chain={n_chain} lf={n_lf} first_lf={first_lf_bits:#x}"
+        )),
     }
 }
 
@@ -934,6 +960,7 @@ fn run_install() {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut stable: Option<(usize, usize)> = None;
     let mut stable_run = 0u32;
+    let mut last_summary = String::new();
     loop {
         match find_manager(&ranges, d.map_disp) {
             ManagerScan::Found(m, w) => {
@@ -955,13 +982,17 @@ fn run_install() {
                 log_disabled("resolve", "manager pointer ambiguous in globals");
                 return;
             }
-            ManagerScan::NotYet => {
+            ManagerScan::NotYet(summary) => {
                 stable = None;
                 stable_run = 0;
+                last_summary = summary;
             }
         }
         if Instant::now() >= deadline {
-            log_disabled("resolve", "manager not stably found after 10s");
+            log_disabled(
+                "resolve",
+                &format!("manager not stably found after 10s ({last_summary})"),
+            );
             return;
         }
         std::thread::sleep(Duration::from_millis(250));
