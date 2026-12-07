@@ -864,7 +864,7 @@ fn find_manager(ranges: &[Range], map_disp: u32) -> ManagerScan {
     let mut found: Option<(usize, usize)> = None;
     let (mut n_cand, mut n_wrapper, mut n_table, mut n_chain, mut n_lf) =
         (0u64, 0u64, 0u64, 0u64, 0u64);
-    let mut first_lf_bits = 0u32;
+    let mut samples: Vec<String> = Vec::new();
     for r in ranges.iter().filter(|r| r.write && r.file_backed) {
         let bytes = r.slice();
         let mut at = 0usize;
@@ -895,19 +895,29 @@ fn find_manager(ranges: &[Range], map_disp: u32) -> ManagerScan {
             }
             n_chain += 1;
             // A constructed hash table carries its default load factor
-            // (exactly 1.0 while still empty); zeroed foreign structs read
-            // 0.0 here and are the common false positive behind this scan.
-            let lf_bits = read_usize(ranges, wrapper + 8 + 0x20).map(|v| (v & 0xffff_ffff) as u32);
-            if first_lf_bits == 0 {
-                first_lf_bits = lf_bits.unwrap_or(0);
+            // (1.0, float or double encoding) while still empty; zeroed
+            // foreign structs read 0.0 here and are the common false
+            // positive behind this scan. Record the first few chain-passing
+            // candidates' raw fields so a failed resolution shows what the
+            // real table on this build actually carries.
+            let lf_raw = read_usize(ranges, wrapper + 8 + 0x20).unwrap_or(0);
+            if samples.len() < 5 {
+                let ovf = read_usize(ranges, wrapper + 0x58).unwrap_or(0);
+                samples.push(format!(
+                    "c={} e={} lf={lf_raw:#x} ovf_nonzero={}",
+                    tv.count,
+                    tv.elements,
+                    ovf != 0
+                ));
             }
-            let lf_ok = lf_bits.is_some_and(|bits| {
-                if tv.count == 0 {
-                    bits == 0x3f80_0000
+            let lf_ok = lf_raw != 0
+                && (if tv.count == 0 {
+                    lf_raw == 0x3ff0_0000_0000_0000 || (lf_raw as u32) == 0x3f80_0000
                 } else {
-                    (0.5..=2.0).contains(&f32::from_bits(bits))
-                }
-            });
+                    let as_f64 = f64::from_bits(lf_raw as u64);
+                    let as_f32 = f32::from_bits((lf_raw & 0xffff_ffff) as u32);
+                    (0.5..=2.0).contains(&as_f64) || (0.5..=2.0).contains(&as_f32)
+                });
             if !lf_ok {
                 continue;
             }
@@ -924,7 +934,8 @@ fn find_manager(ranges: &[Range], map_disp: u32) -> ManagerScan {
     match found {
         Some((m, w)) => ManagerScan::Found(m, w),
         None => ManagerScan::NotYet(format!(
-            "cand={n_cand} wrap={n_wrapper} table={n_table} chain={n_chain} lf={n_lf} first_lf={first_lf_bits:#x}"
+            "cand={n_cand} wrap={n_wrapper} table={n_table} chain={n_chain} lf={n_lf} samples=[{}]",
+            samples.join("; ")
         )),
     }
 }
