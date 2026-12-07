@@ -883,6 +883,12 @@ fn run_install() {
     }
     let base = ranges.iter().map(|r| r.start - r.offset).min().unwrap_or(0);
     let Some(d) = derive(&ranges) else { return };
+    eprintln!(
+        "[fullscreen-handler] derived impl=+{:#x} insert=+{:#x} setter={}",
+        d.impl_va - base,
+        d.insert_fn - base,
+        if d.setter != 0 { "derived" } else { "none" }
+    );
 
     // Resolve manager + wrapper by scanning writable globals for a pointer
     // whose map field leads to a structurally valid table — never by calling
@@ -915,6 +921,22 @@ fn run_install() {
         log_disabled("resolve", "table header insane");
         return;
     };
+    eprintln!(
+        "[fullscreen-handler] manager resolved elements={} buckets={}",
+        tv0.elements, tv0.count
+    );
+    // A constructed hash table carries a plausible max load factor; a zeroed
+    // or foreign struct that merely resembles the header reads 0.0 or garbage
+    // here. The overflow pointer, when present, must itself look like a
+    // table. Either failure means this wrapper is not the engine's map.
+    let lf_bits = read_usize(&ranges, table + 0x20).map(|v| (v & 0xffff_ffff) as u32);
+    let lf_ok = lf_bits.is_some_and(|b| (0.05..=16.0).contains(&f32::from_bits(b)));
+    let ovf = read_usize(&ranges, wrapper + 0x58).unwrap_or(0);
+    let ovf_ok = ovf == 0 || table_view(&ranges, ovf + 8).is_some();
+    if !lf_ok || !ovf_ok {
+        log_disabled("resolve", "table load factor/overflow insane");
+        return;
+    }
 
     // Intern the key through the engine's own interner (fingerprinted).
     type InternFn = unsafe extern "C" fn(*const c_char) -> *const c_void;
@@ -926,6 +948,7 @@ fn run_install() {
         return;
     }
     let interned_usize = interned as usize;
+    eprintln!("[fullscreen-handler] key interned (non-null)");
 
     // Stand down if the engine/host already filled this entry itself.
     if replicate_find(&ranges, wrapper, interned_usize).is_some() {
@@ -942,6 +965,7 @@ fn run_install() {
         *const c_void,
     ) -> *mut c_void;
     let insert: InsertFn = unsafe { std::mem::transmute(d.insert_fn) };
+    eprintln!("[fullscreen-handler] find-before-insert miss; calling insert");
     let key_slot: *const c_void = interned;
     let node = unsafe {
         insert(
@@ -956,6 +980,7 @@ fn run_install() {
         log_disabled("insert", "insert returned null/out-of-range");
         return;
     }
+    eprintln!("[fullscreen-handler] insert returned a node; publishing handler");
     let node_usize = node as usize;
     // Node must be ours: key pointer identity, value still zeroed.
     let node_key = read_usize(&ranges, node_usize + 0x10);
