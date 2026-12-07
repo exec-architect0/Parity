@@ -943,6 +943,91 @@ fn find_manager(ranges: &[Range], map_disp: u32) -> ManagerScan {
 // ---------------------------------------------------------------------------
 // Install sequence (background thread; shim remains fallback until armed).
 
+/// Derive the singleton slot the manager getter chain reads:
+/// getter → second call → its first call (once-init accessor) → tail jump →
+/// `mov rax,[rip+disp]` slot. Each hop is a bounded call/jump target read —
+/// no engine code is executed. Returns the slot VA or None.
+fn derive_singleton_slot(ranges: &[Range], getter: usize) -> Option<usize> {
+    fn call_target(ranges: &[Range], from: usize, window: usize, nth: usize) -> Option<usize> {
+        let r = ranges.iter().find(|r| r.contains(from, window))?;
+        let b = r.slice();
+        let base = from - r.start;
+        let mut seen = 0usize;
+        let mut k = base;
+        while k + 5 <= b.len() && k < base + window {
+            if b[k] == 0xe8 {
+                if seen == nth {
+                    let d = read_u32(b, k + 1)?;
+                    return Some((from + (k - base) + 5).wrapping_add(d as i32 as usize));
+                }
+                seen += 1;
+            }
+            k += 1;
+        }
+        None
+    }
+    // getter: second direct call is the cell resolver.
+    let call2 = call_target(ranges, getter, 0x40, 1)?;
+    // resolver: first direct call is the once-init accessor.
+    let call1 = call_target(ranges, call2, 0x80, 0)?;
+    // accessor: tail jump (0xE9) to the slot loader.
+    let r = ranges.iter().find(|r| r.contains(call1, 0x60))?;
+    let b = r.slice();
+    let base = call1 - r.start;
+    let mut loader = None;
+    let mut k = base;
+    while k + 5 <= b.len() && k < base + 0x60 {
+        if b[k] == 0xe9 {
+            let d = read_u32(b, k + 1)?;
+            loader = Some((call1 + (k - base) + 5).wrapping_add(d as i32 as usize));
+            break;
+        }
+        k += 1;
+    }
+    let loader = loader?;
+    // loader: mov rax,[rip+disp32] = 48 8b 05 <disp32>.
+    let r = ranges.iter().find(|r| r.contains(loader, 0x40))?;
+    let b = r.slice();
+    let base = loader - r.start;
+    let mut k = base;
+    while k + 7 <= b.len() && k < base + 0x40 {
+        if b[k] == 0x48 && b[k + 1] == 0x8b && b[k + 2] == 0x05 {
+            let d = read_u32(b, k + 3)?;
+            return Some((loader + (k - base) + 7).wrapping_add(d as i32 as usize));
+        }
+        k += 1;
+    }
+    None
+}
+
+/// Validate one manager candidate exactly as the scan does, returning its
+/// wrapper when the table at `cand+map_disp` is structurally sound.
+fn manager_ok(ranges: &[Range], cand: usize, map_disp: u32) -> Option<usize> {
+    let wrapper = read_usize(ranges, cand.wrapping_add(map_disp as usize))?;
+    if wrapper == 0 || !in_ranges(ranges, wrapper, 0x60) {
+        return None;
+    }
+    let tv = table_view(ranges, wrapper + 8)?;
+    if count_chain(ranges, tv.first_node, tv.elements + 2) != Some(tv.elements) {
+        return None;
+    }
+    let lf_raw = read_usize(ranges, wrapper + 8 + 0x20).unwrap_or(0);
+    let lf_ok = if tv.count == 0 {
+        lf_raw == 0x3ff0_0000_0000_0000 || (lf_raw as u32) == 0x3f80_0000
+    } else {
+        let as_f64 = f64::from_bits(lf_raw as u64);
+        let as_f32 = f32::from_bits((lf_raw & 0xffff_ffff) as u32);
+        (0.5..=2.0).contains(&as_f64) || (0.5..=2.0).contains(&as_f32)
+    };
+    if !lf_ok {
+        return None;
+    }
+    if tv.count == 0 && read_usize(ranges, wrapper + 0x58) != Some(0) {
+        return None;
+    }
+    Some(wrapper)
+}
+
 fn run_install() {
     if env_disabled() {
         eprintln!("[fullscreen-handler] registration disabled by CORDIAL_FULLSCREEN_HANDLER=off");
@@ -968,12 +1053,32 @@ fn run_install() {
     // is exactly the trade this design refuses. The manager object is
     // constructed during engine bring-up, so poll briefly.
     let mut wrapper = 0usize;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let singleton_slot = derive_singleton_slot(&ranges, d.getter);
     let mut stable: Option<(usize, usize)> = None;
     let mut stable_run = 0u32;
     let mut last_summary = String::new();
     loop {
-        match find_manager(&ranges, d.map_disp) {
+        // Identity first, scan second: the getter chain's singleton is a
+        // derived fact, while the scan is a structural guess among
+        // lookalike tables. A validated singleton candidate wins outright.
+        let singleton_found = singleton_slot.and_then(|slot| {
+            let s = read_usize(&ranges, slot)?;
+            [s, read_usize(&ranges, s).unwrap_or(0)]
+                .into_iter()
+                .find_map(|cand| {
+                    if cand == 0 {
+                        None
+                    } else {
+                        manager_ok(&ranges, cand, d.map_disp).map(|w| (cand, w))
+                    }
+                })
+        });
+        let scan = match singleton_found {
+            Some((m, w)) => ManagerScan::Found(m, w),
+            None => find_manager(&ranges, d.map_disp),
+        };
+        match scan {
             ManagerScan::Found(m, w) => {
                 if stable == Some((m, w)) {
                     stable_run += 1;
@@ -1000,9 +1105,33 @@ fn run_install() {
             }
         }
         if Instant::now() >= deadline {
+            let s_diag = match singleton_slot {
+                Some(slot) => {
+                    let s = read_usize(&ranges, slot).unwrap_or(0);
+                    let w = if s != 0 {
+                        read_usize(&ranges, s.wrapping_add(d.map_disp as usize)).unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let (sc, se, slf) = if w != 0 {
+                        match table_view(&ranges, w + 8) {
+                            Some(tv) => (
+                                tv.count,
+                                tv.elements,
+                                read_usize(&ranges, w + 8 + 0x20).unwrap_or(0),
+                            ),
+                            None => (u64::MAX, u64::MAX, 0),
+                        }
+                    } else {
+                        (0, 0, 0)
+                    };
+                    format!("slot=derived s_present={} s_count={sc} s_elem={se} s_lf={slf:#x}", s != 0)
+                }
+                None => "slot=none".to_string(),
+            };
             log_disabled(
                 "resolve",
-                &format!("manager not stably found after 10s ({last_summary})"),
+                &format!("manager not stably found after 30s ({last_summary}; {s_diag})"),
             );
             return;
         }
