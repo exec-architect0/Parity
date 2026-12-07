@@ -236,7 +236,24 @@ fn read_usize(ranges: &[Range], va: usize) -> Option<usize> {
     if !in_ranges(ranges, va, 8) {
         return None;
     }
-    Some(unsafe { (va as *const usize).read_unaligned() })
+    // Read through /proc/self/mem rather than dereferencing: the ranges are a
+    // snapshot, and the engine's allocator can unmap arena pages after the
+    // snapshot was taken. A dereference would segfault where pread simply
+    // reports an error we can treat as "not there". This is the read path
+    // for every heap pointer the validation walks touch.
+    use std::os::unix::fs::FileExt;
+    static MEM: OnceLock<std::fs::File> = OnceLock::new();
+    let file = MEM.get_or_init(|| {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .open("/proc/self/mem")
+            .expect("proc self mem")
+    });
+    let mut buf = [0u8; 8];
+    match file.read_at(&mut buf, va as u64) {
+        Ok(8) => Some(usize::from_le_bytes(buf)),
+        _ => None,
+    }
 }
 
 extern "C" {
@@ -856,6 +873,23 @@ fn find_manager(ranges: &[Range], map_disp: u32) -> ManagerScan {
             if count_chain(ranges, tv.first_node, tv.elements + 2) != Some(tv.elements) {
                 continue;
             }
+            // A constructed hash table carries its default load factor
+            // (exactly 1.0 while still empty); zeroed foreign structs read
+            // 0.0 here and are the common false positive behind this scan.
+            let lf_ok = read_usize(ranges, wrapper + 8 + 0x20).is_some_and(|v| {
+                let bits = (v & 0xffff_ffff) as u32;
+                if tv.count == 0 {
+                    bits == 0x3f80_0000
+                } else {
+                    (0.5..=2.0).contains(&f32::from_bits(bits))
+                }
+            });
+            if !lf_ok {
+                continue;
+            }
+            if tv.count == 0 && read_usize(ranges, wrapper + 0x58) != Some(0) {
+                continue;
+            }
             if found.is_some() {
                 return ManagerScan::Ambiguous;
             }
@@ -897,24 +931,39 @@ fn run_install() {
     // constructed during engine bring-up, so poll briefly.
     let mut wrapper = 0usize;
     let deadline = Instant::now() + Duration::from_secs(10);
+    let mut stable: Option<(usize, usize)> = None;
+    let mut stable_run = 0u32;
     loop {
         match find_manager(&ranges, d.map_disp) {
-            ManagerScan::Found(_, w) => {
-                wrapper = w;
-                break;
+            ManagerScan::Found(m, w) => {
+                if stable == Some((m, w)) {
+                    stable_run += 1;
+                } else {
+                    stable = Some((m, w));
+                    stable_run = 1;
+                }
+                // Three identical resolves 250ms apart: the startup churn
+                // that produces lookalike candidates has settled, and the
+                // winner is not a transient half-constructed object.
+                if stable_run >= 3 {
+                    wrapper = w;
+                    break;
+                }
             }
             ManagerScan::Ambiguous => {
                 log_disabled("resolve", "manager pointer ambiguous in globals");
                 return;
             }
             ManagerScan::NotYet => {
-                if Instant::now() >= deadline {
-                    log_disabled("resolve", "manager not found after 10s");
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(100));
+                stable = None;
+                stable_run = 0;
             }
         }
+        if Instant::now() >= deadline {
+            log_disabled("resolve", "manager not stably found after 10s");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(250));
     }
     let table = wrapper + 8;
     let Some(tv0) = table_view(&ranges, table) else {
