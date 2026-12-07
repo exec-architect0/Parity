@@ -355,10 +355,10 @@ fn derive(ranges: &[Range]) -> Option<Derived> {
         log_disabled("derive", &format!("impl candidates={}", parsed.len()));
         return None;
     }
-    let (impl_va, getter, map_disp, interner, find_helper) = parsed[0];
+    let (impl_va, getter, map_disp, interner, find_helper, find_unique) = parsed[0];
 
     // Stage 4: insert function via hash-magic + alloc shape + fingerprint.
-    let insert_fn = derive_insert(ranges)?;
+    let insert_fn = derive_insert(ranges, find_unique)?;
 
     // Stage 5 (optional): reflecting setter for the state byte.
     let setter = derive_setter(ranges).unwrap_or(0);
@@ -376,8 +376,8 @@ fn derive(ranges: &[Range]) -> Option<Derived> {
 }
 
 /// Parse one impl candidate window. Returns
-/// (impl_va, getter, map_disp, interner, find_helper).
-fn parse_impl_window(ranges: &[Range], cand_va: usize) -> Option<(usize, usize, u32, usize, usize)> {
+/// (impl_va, getter, map_disp, interner, find_helper, find_unique).
+fn parse_impl_window(ranges: &[Range], cand_va: usize) -> Option<(usize, usize, u32, usize, usize, usize)> {
     let range = ranges.iter().find(|r| r.contains(cand_va, 0x200))?;
     let bytes = range.slice();
     let base = cand_va - range.start;
@@ -470,6 +470,7 @@ fn parse_impl_window(ranges: &[Range], cand_va: usize) -> Option<(usize, usize, 
     let fu_bytes = fu_range.slice();
     let fu_base = find_helper - fu_range.start;
     let mut ok = false;
+    let mut find_unique = 0usize;
     let mut k = fu_base;
     while k + 5 <= fu_bytes.len() && k < fu_base + 0x80 && !ok {
         if fu_bytes[k] == 0xe8 {
@@ -478,7 +479,10 @@ fn parse_impl_window(ranges: &[Range], cand_va: usize) -> Option<(usize, usize, 
                 if let Some(r2) = ranges.iter().find(|r| r.contains(tgt, 0x400)) {
                     let b2 = r2.slice();
                     let b2off = tgt - r2.start;
-                    ok = memmem_range_window(b2, b2off, 0x400, &HASH_MAGIC.to_le_bytes());
+                    if memmem_range_window(b2, b2off, 0x400, &HASH_MAGIC.to_le_bytes()) {
+                        ok = true;
+                        find_unique = tgt;
+                    }
                 }
             }
         }
@@ -487,7 +491,7 @@ fn parse_impl_window(ranges: &[Range], cand_va: usize) -> Option<(usize, usize, 
     if !ok {
         return None;
     }
-    Some((cand_va, getter, map_disp, interner, find_helper))
+    Some((cand_va, getter, map_disp, interner, find_helper, find_unique))
 }
 
 fn memmem_range_window(bytes: &[u8], at: usize, len: usize, needle: &[u8]) -> bool {
@@ -516,8 +520,11 @@ fn fingerprint_in_ranges(ranges: &[Range], va: usize, template: &[u8]) -> Option
 }
 
 /// Locate __insert_unique: functions containing both the hash magic and the
-/// 0x28 node allocation, whose entry fingerprints. Unique or None.
-fn derive_insert(ranges: &[Range]) -> Option<usize> {
+/// 0x28 node allocation, whose entry fingerprints. The template prologue is
+/// shared by every instantiation of this hash-table shape, so proximity to
+/// this build's find_unique (same translation-unit cluster) is a required
+/// part of the identity, not a hint. Unique or None.
+fn derive_insert(ranges: &[Range], find_unique: usize) -> Option<usize> {
     let magic = HASH_MAGIC.to_le_bytes();
     let mut entries = Vec::new();
     for r in ranges.iter().filter(|r| r.exec && r.file_backed) {
@@ -543,6 +550,7 @@ fn derive_insert(ranges: &[Range]) -> Option<usize> {
     }
     entries.sort_unstable();
     entries.dedup();
+    entries.retain(|va| *va >= find_unique && *va < find_unique + 0x1000);
     if entries.len() == 1 {
         Some(entries[0])
     } else {
