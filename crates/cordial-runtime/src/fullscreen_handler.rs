@@ -68,6 +68,7 @@ const PRINT_SETTER: &[u8] = &[
 
 static ARMED: AtomicBool = AtomicBool::new(false);
 static LAST_PAIR_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_GETTER_MS: AtomicU64 = AtomicU64::new(0);
 static APPLY_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static LAST_APPLY_MS: AtomicU64 = AtomicU64::new(0);
 static APPLY_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -892,7 +893,7 @@ fn log_disabled(stage: &str, reason: &str) {
 
 enum ManagerScan {
     Found(usize, usize),
-    Ambiguous,
+    Ambiguous(String),
     NotYet(String),
 }
 
@@ -909,7 +910,7 @@ fn in_writable(ranges: &[Range], va: usize, len: usize) -> bool {
 /// Exactly one distinct manager value may pass; copies of the same pointer
 /// in several globals are one candidate, not ambiguity.
 fn find_manager(ranges: &[Range], map_disp: u32) -> ManagerScan {
-    let mut found: Option<(usize, usize)> = None;
+    let mut found: Vec<(usize, usize)> = Vec::new();
     let (mut n_cand, mut n_wrapper, mut n_table, mut n_chain, mut n_lf) =
         (0u64, 0u64, 0u64, 0u64, 0u64);
     let mut samples: Vec<String> = Vec::new();
@@ -919,7 +920,7 @@ fn find_manager(ranges: &[Range], map_disp: u32) -> ManagerScan {
         while at + 8 <= bytes.len() {
             let cand = usize::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
             at += 8;
-            if cand == 0 || found.is_some_and(|(m, _)| m == cand) {
+            if cand == 0 || found.iter().any(|(m, _)| *m == cand) {
                 continue;
             }
             // The manager object itself lives in writable memory (heap or
@@ -944,17 +945,18 @@ fn find_manager(ranges: &[Range], map_disp: u32) -> ManagerScan {
             n_chain += 1;
             let _ = read_usize(ranges, wrapper + 8 + 0x20);
             n_lf += 1;
-            if found.is_some() {
-                return ManagerScan::Ambiguous;
-            }
-            found = Some((cand, wrapper));
+            found.push((cand, wrapper));
         }
     }
-    match found {
-        Some((m, w)) => ManagerScan::Found(m, w),
-        None => ManagerScan::NotYet(format!(
+    match found.len() {
+        1 => ManagerScan::Found(found[0].0, found[0].1),
+        0 => ManagerScan::NotYet(format!(
             "cand={n_cand} wrap={n_wrapper} table={n_table} chain={n_chain} lf={n_lf} samples=[{}]",
             samples.join("; ")
+        )),
+        _ => ManagerScan::Ambiguous(format!(
+            "scan_candidates={} cand={n_cand} wrap={n_wrapper} table={n_table} chain={n_chain}",
+            found.len()
         )),
     }
 }
@@ -1096,6 +1098,58 @@ fn pair_candidates(
     out
 }
 
+/// Derive the GuiService class vtable VA from its RTTI name, entirely by
+/// pointer chasing in the loaded image: name string → typeinfo object
+/// (name pointer at +8) → vtable (typeinfo pointer at vtable+16). Validated
+/// by the vtable's first slot landing in an executable range.
+fn derive_gui_vtable(ranges: &[Range]) -> Option<usize> {
+    let mut name_vas = Vec::new();
+    for r in ranges.iter().filter(|r| r.file_backed) {
+        name_vas.extend(memmem_range(r, b"10GuiServiceE"));
+    }
+    let mut vtables = Vec::new();
+    for name_va in name_vas {
+        for r in ranges.iter().filter(|r| r.file_backed) {
+            for hit in memmem_range(r, &name_va.to_le_bytes()) {
+                let Some(tinfo) = hit.checked_sub(8) else { continue };
+                for r2 in ranges.iter().filter(|r| r.file_backed) {
+                    for pos in memmem_range(r2, &tinfo.to_le_bytes()) {
+                        let Some(vt) = pos.checked_sub(16) else { continue };
+                        let Some(first) = read_usize(ranges, vt) else { continue };
+                        let in_exec = ranges
+                            .iter()
+                            .any(|r| r.exec && r.contains(first, 1));
+                        if in_exec && !vtables.contains(&vt) {
+                            vtables.push(vt);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if vtables.len() == 1 {
+        Some(vtables[0])
+    } else {
+        None
+    }
+}
+
+/// Harvest candidate GuiService instance addresses: aligned occurrences of
+/// the vtable pointer in writable memory, read through the safe chunked
+/// scan (heap pages may vanish under the scan).
+fn harvest_instances(ranges: &[Range], vtable: usize) -> Vec<usize> {
+    let needle = vtable.to_le_bytes();
+    let mut out = Vec::new();
+    for r in ranges.iter().filter(|r| r.write) {
+        for hit in memmem_range_safe(r, &needle) {
+            if hit % 8 == 0 && out.len() < 128 {
+                out.push(hit);
+            }
+        }
+    }
+    out
+}
+
 fn run_install() {
     if env_disabled() {
         eprintln!("[fullscreen-handler] registration disabled by CORDIAL_FULLSCREEN_HANDLER=off");
@@ -1123,10 +1177,12 @@ fn run_install() {
     let mut wrapper = 0usize;
     let deadline = Instant::now() + Duration::from_secs(30);
     let singleton_slot = derive_singleton_slot(&ranges, d.getter);
+    let gui_vtable = derive_gui_vtable(&ranges);
     let mut stable: Option<(usize, usize)> = None;
     let mut stable_run = 0u32;
     let mut last_summary = String::new();
     let mut last_pair_summary = String::new();
+    let mut last_getter_summary = String::new();
     loop {
         // Identity first, scan second: the getter chain's singleton is a
         // derived fact, while the scan is a structural guess among
@@ -1142,6 +1198,45 @@ fn run_install() {
                         manager_ok(&ranges, cand, d.map_disp).map(|w| (cand, w))
                     }
                 })
+        });
+        // Engine-computed identity next: harvest real GuiService instances
+        // by vtable pointer and let the getter itself compute the manager
+        // for each. The getter was fingerprint-validated during derivation,
+        // and its result is still manager_ok-checked before use.
+        let getter_found = gui_vtable.and_then(|vt| {
+            let now = crate::fullscreen_row::now_ms();
+            if now.saturating_sub(LAST_GETTER_MS.load(Ordering::Relaxed)) < 2_000 {
+                return None;
+            }
+            LAST_GETTER_MS.store(now, Ordering::Relaxed);
+            let instances = harvest_instances(&ranges, vt);
+            type GetterFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+            let getter_fn: GetterFn = unsafe { std::mem::transmute(d.getter) };
+            let mut mgrs: Vec<(usize, usize)> = Vec::new();
+            for this in &instances {
+                // SAFETY: this was harvested by exact vtable-pointer match;
+                // the getter is the production code path Toggle itself runs
+                // with such an instance as its argument.
+                let mgr = unsafe { getter_fn(*this as *mut c_void) };
+                if mgr.is_null() {
+                    continue;
+                }
+                if let Some(w) = manager_ok(&ranges, mgr as usize, d.map_disp) {
+                    if !mgrs.iter().any(|(m, _)| *m == mgr as usize) {
+                        mgrs.push((mgr as usize, w));
+                    }
+                }
+            }
+            last_getter_summary = format!(
+                "instances={} validated_mgrs={}",
+                instances.len(),
+                mgrs.len()
+            );
+            if mgrs.len() == 1 {
+                Some(mgrs[0])
+            } else {
+                None
+            }
         });
         let pair_found = singleton_slot
             .and_then(|slot| read_usize(&ranges, slot))
@@ -1189,7 +1284,7 @@ fn run_install() {
                     None
                 }
             });
-        let scan = match singleton_found.or(pair_found) {
+        let scan = match singleton_found.or(getter_found).or(pair_found) {
             Some((m, w)) => ManagerScan::Found(m, w),
             None => find_manager(&ranges, d.map_disp),
         };
@@ -1209,9 +1304,13 @@ fn run_install() {
                     break;
                 }
             }
-            ManagerScan::Ambiguous => {
-                log_disabled("resolve", "manager pointer ambiguous in globals");
-                return;
+            ManagerScan::Ambiguous(summary) => {
+                // Ambiguity during startup churn is expected and transient;
+                // keep polling until the deadline rather than aborting on
+                // the first crowded scan.
+                stable = None;
+                stable_run = 0;
+                last_summary = summary;
             }
             ManagerScan::NotYet(summary) => {
                 stable = None;
@@ -1246,7 +1345,7 @@ fn run_install() {
             };
             log_disabled(
                 "resolve",
-                &format!("manager not stably found after 30s ({last_summary}; {s_diag}; {last_pair_summary})"),
+                &format!("manager not stably found after 30s ({last_summary}; {s_diag}; {last_pair_summary}; {last_getter_summary}"),
             );
             return;
         }
