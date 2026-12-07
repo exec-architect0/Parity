@@ -319,29 +319,40 @@ does — while the XML key is a public serialisation format that has not changed
 its version in years. Experiments outstanding: key true at launch, then the
 row's reading, a click, and the byte after an F11 transition.
 
-**Actuation does not need any of that.** The click's one reliable trace is the
-re-entrancy error it leaves in the engine log — generic engine text naming the
-settings page, with no build-specific line number in the match. The engine's
-file logger hands each formatted line to `fputs`, a symbol Cordial's stdio
-shim (`native/legacy_stdio.cpp`) already shadows for the engine, so the line
-can be observed in Cordial's own code synchronously, on the thread that wrote
-it. Reading it back from the log file was tried first and missed live: stdio
-holds the line in its buffer until a flush, past the point where it can be
-tied to the click. The shim hook has no buffer in between.
-`crates/cordial-runtime/src/fullscreen_row.rs` toggles Cordial's own fullscreen,
-through the same funnel as F11, when the line follows forwarded input within
-two seconds.
-That conjunction is what makes it truthful: the error alone also appears in
-sessions where nobody can say a click happened, and a click alone says nothing
-about which control it landed on; together they identify this row's click and
-nothing else seen in the logs. It toggles relative to Cordial's known state, so
-nothing can desync it, and it writes nothing to the engine — the row's own
-indicator stays wrong, which is accepted. If Roblox ever ships their fix flag
-as a server value, the error stops and the watcher stops with it, degrading to
-exactly today's behaviour. `CORDIAL_FULLSCREEN_ROW=off` disables it and is the
-control for measuring it. **INFERRED until run live:** the correlation is built
-from nine logged occurrences and the click's dispatch path, not yet from a
-click made under the watcher.
+**Actuation: register the handler the engine is asking for.**
+`crates/cordial-runtime/src/fullscreen_handler.rs` performs, on the desktop
+host's behalf, the registration the Android build never does. At startup it
+derives every engine address by pattern from the loaded image — impl via its
+xref to the lookup-key string, map displacement and call targets from the
+impl's own instruction shapes, insert function via the hash finaliser it
+shares with the find path — with masked fingerprints recorded in
+`docs/analysis/fullscreen-handler.md`. Any ambiguity aborts registration for
+the session. The insert itself is performed by the engine's own
+`__insert_unique` under the engine-interned key, so the node is
+engine-allocator-owned; the handler object and its control block are statics
+in Cordial's binary, the control block's pointee left null so the engine's
+intrusive-release deleter has nothing foreign to touch. Read-back is verified
+by replicating the find walk before the handler is armed; failure rolls the
+node back out and disables. When armed, a click reaches `apply` with the
+engine's own toggle target: Cordial fullscreens through the usual funnel and
+the reflecting setter records the new state in the byte, so the row's next
+sync agrees with the window — switch semantics, not toggle-relative-to-proxy.
+This is the named ADR-001 amendment below; it writes engine heap structures
+the engine itself maintains, calls three fingerprinted engine functions
+(interner, insert, setter), and executes no patched code.
+
+Fallback, and the reason the bar can be this high: if registration does not
+arm, `crates/cordial-runtime/src/fullscreen_row.rs` answers the click from the
+re-entrancy error line it leaves in the engine log, observed synchronously in
+Cordial's stdio shim (`native/legacy_stdio.cpp`) where the engine's logger
+hands each line to `fputs`. Reading that line back from the log file was tried
+first and missed live — stdio holds it in its buffer past the correlation
+window. The shim hook toggles relative to Cordial's known state and stands
+down once the handler arms, so a click can never toggle twice.
+`CORDIAL_FULLSCREEN_HANDLER=off` disables registration;
+`CORDIAL_FULLSCREEN_ROW=off` disables the fallback. **INFERRED until run
+live:** both paths are built from static traces and nine logged occurrences,
+not yet from a click made under either.
 
 A fifth reading was taken because the switch visibly does something: the row
 flips to On and the page re-lays-out, which reads as the window twitching. That

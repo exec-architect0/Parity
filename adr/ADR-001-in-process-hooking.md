@@ -166,6 +166,26 @@ tool: `rwxp` before, `r-xp` after, `DIFFERING BYTES: 0` in both, and the client 
 the landing page on repeated runs. This does not change the decision above — it was already
 the decision — it closes a gap between what the ADR claimed and what the binary did.
 
+**Amendment, 2026-12-07:** one exception, named and closed, recorded here because
+the revisit criteria below said nothing else reopens this and this does, for
+this case only. Cordial core — never a plugin, and reachable through no
+capability in ADR-003's vocabulary — may register one handler object under the
+single key `ToggleFullScreen` in the engine's host-handler table, solely so
+`GuiService:ToggleFullscreen` reaches Cordial's existing
+`backend_set_fullscreen` funnel. This creates no hooking primitive: no entry
+point accepts an address, key, offset or callback from any caller; the key and
+the handler's behaviour are fixed in one core module
+(`crates/cordial-runtime/src/fullscreen_handler.rs`); derivation is by pattern
+agreement with fail-closed abort, in ADR-034's discipline; engine code is never
+called with an unvalidated signature and engine text stays `r-xp` (the
+2026-08-19 amendment unchanged) — only heap structures the engine itself
+maintains are written, and the write is read-back-verified with rollback. A
+future engine that fills the entry itself makes registration stand down. If
+allocator ownership or derivation agreement cannot be established for a build,
+the registration does not happen on that build. The decision above stands:
+no general in-process facility exists, and the revisit criteria below are
+unchanged.
+
 ## What mocktail did, and what it actually cost us
 
 Recorded 2026-08-20, because this decision was twice described wrongly in this
