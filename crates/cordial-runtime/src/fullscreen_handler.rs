@@ -1121,6 +1121,7 @@ fn derive_gui_vtable(ranges: &[Range]) -> Option<Vec<usize>> {
         }
     }
     let mut vtables = Vec::new();
+    let n_names = name_vas.len();
     for name_va in name_vas {
         for r in ranges.iter().filter(|r| r.file_backed) {
             for hit in memmem_range(r, &name_va.to_le_bytes()) {
@@ -1143,7 +1144,7 @@ fn derive_gui_vtable(ranges: &[Range]) -> Option<Vec<usize>> {
     eprintln!(
         "[fullscreen-handler] gui vtable candidates={} names={}",
         vtables.len(),
-        name_vas.len()
+        n_names
     );
     if vtables.is_empty() {
         None
@@ -1221,14 +1222,14 @@ fn run_install() {
         // by vtable pointer and let the getter itself compute the manager
         // for each. The getter was fingerprint-validated during derivation,
         // and its result is still manager_ok-checked before use.
-        let getter_found = gui_vtable.and_then(|vt| {
+        let getter_found = gui_vtable.as_ref().and_then(|vt| {
             let now = crate::fullscreen_row::now_ms();
             if now.saturating_sub(LAST_GETTER_MS.load(Ordering::Relaxed)) < 2_000 {
                 return None;
             }
             LAST_GETTER_MS.store(now, Ordering::Relaxed);
             let mut instances: Vec<usize> = Vec::new();
-            for v in &vt {
+            for v in vt.iter() {
                 for inst in harvest_instances(&ranges, *v) {
                     if !instances.contains(&inst) {
                         instances.push(inst);
