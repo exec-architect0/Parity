@@ -1103,9 +1103,22 @@ fn pair_candidates(
 /// (name pointer at +8) → vtable (typeinfo pointer at vtable+16). Validated
 /// by the vtable's first slot landing in an executable range.
 fn derive_gui_vtable(ranges: &[Range]) -> Option<usize> {
+    // Typeinfo name pointers reference the whole mangled string, so anchor
+    // on string starts (previous NUL) whose full text is the GuiService
+    // type name — the substring alone would never match a stored pointer.
     let mut name_vas = Vec::new();
     for r in ranges.iter().filter(|r| r.file_backed) {
-        name_vas.extend(memmem_range(r, b"10GuiServiceE"));
+        let bytes = r.slice();
+        for hit in memmem_range(r, b"10GuiServiceE") {
+            let off = hit - r.start;
+            let start = bytes[..off].iter().rposition(|b| *b == 0).map(|p| p + 1).unwrap_or(0);
+            if bytes.get(start..start + 18) == Some(b"N3RBX10GuiServiceE") {
+                let va = r.start + start;
+                if !name_vas.contains(&va) {
+                    name_vas.push(va);
+                }
+            }
+        }
     }
     let mut vtables = Vec::new();
     for name_va in name_vas {
