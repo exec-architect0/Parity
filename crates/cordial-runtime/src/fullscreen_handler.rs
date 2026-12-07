@@ -160,16 +160,11 @@ fn apply_inner() {
     }
 }
 
-const fn make_handler_vtable() -> [usize; 32] {
-    let mut t = [stub_ret as usize; 32];
-    t[2] = query as usize; // +0x10
-    t[6] = apply as usize; // +0x30
-    t
-}
+// Filled in `install()` before the handler object is published: function
+// pointers cannot be cast to integers in const evaluation.
+static mut HANDLER_VTABLE: [usize; 32] = [0; 32];
 
-static mut HANDLER_VTABLE: [usize; 32] = make_handler_vtable();
-
-static mut CTRL_VTABLE: [usize; 8] = [stub_ret as usize; 8];
+static mut CTRL_VTABLE: [usize; 8] = [0; 8];
 
 static mut HANDLER: HandlerObj = HandlerObj {
     vptr: 0,
@@ -203,9 +198,9 @@ fn libroblox_ranges() -> Vec<Range> {
         let (Some(span), Some(perms), Some(off)) = (f.next(), f.next(), f.next()) else {
             continue;
         };
-        let (Some(start), Some(end)) = (span.split_once('-').and_then(|(a, b)| {
+        let Some((start, end)) = span.split_once('-').and_then(|(a, b)| {
             u64::from_str_radix(a, 16).ok().zip(u64::from_str_radix(b, 16).ok())
-        })) else {
+        }) else {
             continue;
         };
         let Ok(offset) = u64::from_str_radix(off, 16) else { continue };
@@ -970,6 +965,10 @@ pub fn install() {
     // Publish vtable pointers into the statics up front: the handler object
     // must never be observable with a null vptr if anything reaches it early.
     unsafe {
+        HANDLER_VTABLE = [stub_ret as usize; 32];
+        HANDLER_VTABLE[2] = query as usize; // +0x10
+        HANDLER_VTABLE[6] = apply as usize; // +0x30
+        CTRL_VTABLE = [stub_ret as usize; 8];
         HANDLER.vptr = addr_of_vtable();
         CTRL.vptr = addr_of_ctrl_vtable();
     }
