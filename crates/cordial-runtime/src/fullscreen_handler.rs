@@ -1182,9 +1182,20 @@ fn run_install() {
                 LAST_PAIR_MS.store(now, Ordering::Relaxed);
                 let pairs = pair_candidates(&ranges, s, d.map_disp);
                 if !pairs.is_empty() {
+                    let mut hist: Vec<(u64, usize)> = Vec::new();
+                    for p in &pairs {
+                        match hist.iter_mut().find(|(v, _)| *v == p.2) {
+                            Some((_, n)) => *n += 1,
+                            None => hist.push((p.2, 1)),
+                        }
+                    }
+                    hist.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+                    let hist_s: Vec<String> =
+                        hist.iter().take(5).map(|(v, n)| format!("{v:#x}x{n}")).collect();
                     last_pair_summary = format!(
-                        "pairs={} samples={:?}",
+                        "pairs={} lf_hist=[{}] samples={:?}",
                         pairs.len(),
+                        hist_s.join(","),
                         pairs
                             .iter()
                             .take(4)
