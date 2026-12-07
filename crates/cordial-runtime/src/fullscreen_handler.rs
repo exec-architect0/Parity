@@ -942,37 +942,8 @@ fn find_manager(ranges: &[Range], map_disp: u32) -> ManagerScan {
                 continue;
             }
             n_chain += 1;
-            // A constructed hash table carries its default load factor
-            // (1.0, float or double encoding) while still empty; zeroed
-            // foreign structs read 0.0 here and are the common false
-            // positive behind this scan. Record the first few chain-passing
-            // candidates' raw fields so a failed resolution shows what the
-            // real table on this build actually carries.
-            let lf_raw = read_usize(ranges, wrapper + 8 + 0x20).unwrap_or(0);
-            if samples.len() < 5 {
-                let ovf = read_usize(ranges, wrapper + 0x58).unwrap_or(0);
-                samples.push(format!(
-                    "c={} e={} lf={lf_raw:#x} ovf_nonzero={}",
-                    tv.count,
-                    tv.elements,
-                    ovf != 0
-                ));
-            }
-            let lf_ok = lf_raw != 0
-                && (if tv.count == 0 {
-                    lf_raw == 0x3ff0_0000_0000_0000 || (lf_raw as u32) == 0x3f80_0000
-                } else {
-                    let as_f64 = f64::from_bits(lf_raw as u64);
-                    let as_f32 = f32::from_bits((lf_raw & 0xffff_ffff) as u32);
-                    (0.5..=2.0).contains(&as_f64) || (0.5..=2.0).contains(&as_f32)
-                });
-            if !lf_ok {
-                continue;
-            }
+            let _ = read_usize(ranges, wrapper + 8 + 0x20);
             n_lf += 1;
-            if tv.count == 0 && read_usize(ranges, wrapper + 0x58) != Some(0) {
-                continue;
-            }
             if found.is_some() {
                 return ManagerScan::Ambiguous;
             }
@@ -1059,18 +1030,11 @@ fn manager_ok(ranges: &[Range], cand: usize, map_disp: u32) -> Option<usize> {
     if count_chain(ranges, tv.first_node, tv.elements + 2) != Some(tv.elements) {
         return None;
     }
-    let lf_raw = read_usize(ranges, wrapper + 8 + 0x20).unwrap_or(0);
-    let lf_ok = if tv.count == 0 {
-        lf_raw == 0x3ff0_0000_0000_0000 || (lf_raw as u32) == 0x3f80_0000
-    } else {
-        let as_f64 = f64::from_bits(lf_raw as u64);
-        let as_f32 = f32::from_bits((lf_raw & 0xffff_ffff) as u32);
-        (0.5..=2.0).contains(&as_f64) || (0.5..=2.0).contains(&as_f32)
-    };
-    if !lf_ok {
-        return None;
-    }
-    if tv.count == 0 && read_usize(ranges, wrapper + 0x58) != Some(0) {
+    // No load-factor gate: the word at table+0x20 on this build's real
+    // tables is a small integer, not float 1.0 (measured by candidate
+    // histogram). Identity comes from the caller-side anchoring instead.
+    let ovf = read_usize(ranges, wrapper + 0x58).unwrap_or(0);
+    if ovf != 0 && table_view(ranges, ovf + 8).is_none() {
         return None;
     }
     Some(wrapper)
@@ -1091,16 +1055,26 @@ fn pair_candidates(
     if singleton == 0 {
         return out;
     }
-    let needle = singleton.to_le_bytes();
-    for r in ranges.iter().filter(|r| r.write) {
-        // Heap ranges churn under the allocator during startup; scan them
-        // through pread so a vanished arena page ends the range instead of
-        // faulting the thread (see memmem_range_safe).
-        for hit in memmem_range_safe(r, &needle) {
-            for off in [8isize, -8isize] {
-                let at = hit.wrapping_add(off as usize);
-                let Some(cand) = read_usize(ranges, at) else { continue };
-                if cand == 0 || cand == singleton || out.iter().any(|(c, _, _, _, _)| *c == cand) {
+    // The service-vector search compares the key as singleton+1 (the SSO
+    // data pointer inside the singleton string object), and entries are
+    // 16-byte {key, value} pairs: aligned hits only, manager at ±8.
+    for needle_val in [singleton, singleton.wrapping_add(1)] {
+        let needle = needle_val.to_le_bytes();
+        for r in ranges.iter().filter(|r| r.write) {
+            // Heap ranges churn under the allocator during startup; scan them
+            // through pread so a vanished arena page ends the range instead of
+            // faulting the thread (see memmem_range_safe).
+            for hit in memmem_range_safe(r, &needle) {
+                let cand_at = match hit % 16 {
+                    0 => hit + 8,
+                    8 => hit.wrapping_sub(8),
+                    _ => continue,
+                };
+                let Some(cand) = read_usize(ranges, cand_at) else { continue };
+                if cand == 0
+                    || cand == singleton
+                    || out.iter().any(|(c, _, _, _, _)| *c == cand)
+                {
                     continue;
                 }
                 let Some(wrapper) = read_usize(ranges, cand.wrapping_add(map_disp as usize))
@@ -1203,20 +1177,14 @@ fn run_install() {
                             .collect::<Vec<_>>()
                     );
                 }
-                let ok: Vec<_> = pairs
-                    .iter()
-                    .filter(|(_, _, lf, count, _)| {
-                        if *count == 0 {
-                            *lf == 0x3ff0_0000_0000_0000 || (*lf as u32) == 0x3f80_0000
-                        } else {
-                            let as_f64 = f64::from_bits(*lf);
-                            let as_f32 = f32::from_bits((*lf & 0xffff_ffff) as u32);
-                            (0.5..=2.0).contains(&as_f64) || (0.5..=2.0).contains(&as_f32)
-                        }
-                    })
-                    .collect();
-                if ok.len() == 1 {
-                    Some((ok[0].0, ok[0].1))
+                let mut distinct: Vec<(usize, usize)> = Vec::new();
+                for p in &pairs {
+                    if !distinct.iter().any(|(c, _)| *c == p.0) {
+                        distinct.push((p.0, p.1));
+                    }
+                }
+                if distinct.len() == 1 {
+                    Some(distinct[0])
                 } else {
                     None
                 }
