@@ -1028,6 +1028,49 @@ fn manager_ok(ranges: &[Range], cand: usize, map_disp: u32) -> Option<usize> {
     Some(wrapper)
 }
 
+/// Heap pair search: the getter chain looks the manager up by singleton
+/// identity in an ancestor object's service vector (16-byte entries), so the
+/// manager pointer sits adjacent to the singleton pointer in heap memory.
+/// Find every occurrence of the singleton value in writable memory, take
+/// both neighbours as candidates, and keep those whose `+map_disp` table is
+/// structurally sound. Returns (candidate, wrapper, load-factor word).
+fn pair_candidates(
+    ranges: &[Range],
+    singleton: usize,
+    map_disp: u32,
+) -> Vec<(usize, usize, u64, u64, u64)> {
+    let mut out: Vec<(usize, usize, u64, u64, u64)> = Vec::new();
+    if singleton == 0 {
+        return out;
+    }
+    let needle = singleton.to_le_bytes();
+    for r in ranges.iter().filter(|r| r.write) {
+        for hit in memmem_range(r, &needle) {
+            for off in [8isize, -8isize] {
+                let at = hit.wrapping_add(off as usize);
+                let Some(cand) = read_usize(ranges, at) else { continue };
+                if cand == 0 || cand == singleton || out.iter().any(|(c, _, _, _, _)| *c == cand) {
+                    continue;
+                }
+                let Some(wrapper) = read_usize(ranges, cand.wrapping_add(map_disp as usize))
+                else {
+                    continue;
+                };
+                if wrapper == 0 || !in_ranges(ranges, wrapper, 0x60) {
+                    continue;
+                }
+                let Some(tv) = table_view(ranges, wrapper + 8) else { continue };
+                if count_chain(ranges, tv.first_node, tv.elements + 2) != Some(tv.elements) {
+                    continue;
+                }
+                let lf = read_usize(ranges, wrapper + 8 + 0x20).unwrap_or(0) as u64;
+                out.push((cand, wrapper, lf, tv.count, tv.elements));
+            }
+        }
+    }
+    out
+}
+
 fn run_install() {
     if env_disabled() {
         eprintln!("[fullscreen-handler] registration disabled by CORDIAL_FULLSCREEN_HANDLER=off");
@@ -1058,6 +1101,7 @@ fn run_install() {
     let mut stable: Option<(usize, usize)> = None;
     let mut stable_run = 0u32;
     let mut last_summary = String::new();
+    let mut last_pair_summary = String::new();
     loop {
         // Identity first, scan second: the getter chain's singleton is a
         // derived fact, while the scan is a structural guess among
@@ -1074,7 +1118,40 @@ fn run_install() {
                     }
                 })
         });
-        let scan = match singleton_found {
+        let pair_found = singleton_slot
+            .and_then(|slot| read_usize(&ranges, slot))
+            .and_then(|s| {
+                let pairs = pair_candidates(&ranges, s, d.map_disp);
+                if !pairs.is_empty() {
+                    last_pair_summary = format!(
+                        "pairs={} samples={:?}",
+                        pairs.len(),
+                        pairs
+                            .iter()
+                            .take(4)
+                            .map(|p| (p.3, p.4, format!("{:#x}", p.2)))
+                            .collect::<Vec<_>>()
+                    );
+                }
+                let ok: Vec<_> = pairs
+                    .iter()
+                    .filter(|(_, _, lf, count, _)| {
+                        if *count == 0 {
+                            *lf == 0x3ff0_0000_0000_0000 || (*lf as u32) == 0x3f80_0000
+                        } else {
+                            let as_f64 = f64::from_bits(*lf);
+                            let as_f32 = f32::from_bits((*lf & 0xffff_ffff) as u32);
+                            (0.5..=2.0).contains(&as_f64) || (0.5..=2.0).contains(&as_f32)
+                        }
+                    })
+                    .collect();
+                if ok.len() == 1 {
+                    Some((ok[0].0, ok[0].1))
+                } else {
+                    None
+                }
+            });
+        let scan = match singleton_found.or(pair_found) {
             Some((m, w)) => ManagerScan::Found(m, w),
             None => find_manager(&ranges, d.map_disp),
         };
@@ -1131,7 +1208,7 @@ fn run_install() {
             };
             log_disabled(
                 "resolve",
-                &format!("manager not stably found after 30s ({last_summary}; {s_diag})"),
+                &format!("manager not stably found after 30s ({last_summary}; {s_diag}; {last_pair_summary})"),
             );
             return;
         }
