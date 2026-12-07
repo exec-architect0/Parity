@@ -67,6 +67,7 @@ const PRINT_SETTER: &[u8] = &[
 ];
 
 static ARMED: AtomicBool = AtomicBool::new(false);
+static LAST_PAIR_MS: AtomicU64 = AtomicU64::new(0);
 static APPLY_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static LAST_APPLY_MS: AtomicU64 = AtomicU64::new(0);
 static APPLY_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -233,6 +234,16 @@ fn in_ranges(ranges: &[Range], va: usize, len: usize) -> bool {
     ranges.iter().any(|r| r.contains(va, len))
 }
 
+fn mem_file() -> &'static std::fs::File {
+    static MEM: OnceLock<std::fs::File> = OnceLock::new();
+    MEM.get_or_init(|| {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .open("/proc/self/mem")
+            .expect("proc self mem")
+    })
+}
+
 fn read_usize(ranges: &[Range], va: usize) -> Option<usize> {
     if !in_ranges(ranges, va, 8) {
         return None;
@@ -243,18 +254,55 @@ fn read_usize(ranges: &[Range], va: usize) -> Option<usize> {
     // reports an error we can treat as "not there". This is the read path
     // for every heap pointer the validation walks touch.
     use std::os::unix::fs::FileExt;
-    static MEM: OnceLock<std::fs::File> = OnceLock::new();
-    let file = MEM.get_or_init(|| {
-        std::fs::OpenOptions::new()
-            .read(true)
-            .open("/proc/self/mem")
-            .expect("proc self mem")
-    });
+    let file = mem_file();
     let mut buf = [0u8; 8];
     match file.read_at(&mut buf, va as u64) {
         Ok(8) => Some(usize::from_le_bytes(buf)),
         _ => None,
     }
+}
+
+/// memmem over a range that may be unmapped between snapshot and scan (heap
+/// arenas churn during startup). Reads in chunks through pread; an
+/// unmapped stretch ends the range instead of faulting. Hits may repeat
+/// across chunk overlaps and are deduped by the caller where it matters.
+fn memmem_range_safe(range: &Range, needle: &[u8]) -> Vec<usize> {
+    use std::os::unix::fs::FileExt;
+    let file = mem_file();
+    let mut hits = Vec::new();
+    let overlap = needle.len().saturating_sub(1);
+    let mut pending: Vec<u8> = Vec::new();
+    let mut pending_va = range.start;
+    let mut va = range.start;
+    let mut buf = vec![0u8; 1 << 20];
+    while va < range.end {
+        let want = ((range.end - va) as usize).min(buf.len());
+        let Ok(n) = file.read_at(&mut buf[..want], va as u64) else { break };
+        if n == 0 {
+            break;
+        }
+        let mut data = std::mem::take(&mut pending);
+        let data_va = pending_va;
+        data.extend_from_slice(&buf[..n]);
+        let mut from = 0usize;
+        while from + needle.len() <= data.len() {
+            match data[from..]
+                .windows(needle.len())
+                .position(|w| w == needle)
+            {
+                Some(idx) => {
+                    hits.push(data_va + from + idx);
+                    from += idx + 1;
+                }
+                None => break,
+            }
+        }
+        let keep = overlap.min(data.len());
+        pending = data[data.len() - keep..].to_vec();
+        pending_va = va + n - keep;
+        va += n;
+    }
+    hits
 }
 
 extern "C" {
@@ -1045,7 +1093,10 @@ fn pair_candidates(
     }
     let needle = singleton.to_le_bytes();
     for r in ranges.iter().filter(|r| r.write) {
-        for hit in memmem_range(r, &needle) {
+        // Heap ranges churn under the allocator during startup; scan them
+        // through pread so a vanished arena page ends the range instead of
+        // faulting the thread (see memmem_range_safe).
+        for hit in memmem_range_safe(r, &needle) {
             for off in [8isize, -8isize] {
                 let at = hit.wrapping_add(off as usize);
                 let Some(cand) = read_usize(ranges, at) else { continue };
@@ -1121,6 +1172,14 @@ fn run_install() {
         let pair_found = singleton_slot
             .and_then(|slot| read_usize(&ranges, slot))
             .and_then(|s| {
+                // Heap-wide scans are seconds-scale; poll them at most every
+                // two seconds. The manager does not move, so patience here
+                // costs nothing but startup latency the shim covers anyway.
+                let now = crate::fullscreen_row::now_ms();
+                if now.saturating_sub(LAST_PAIR_MS.load(Ordering::Relaxed)) < 2_000 {
+                    return None;
+                }
+                LAST_PAIR_MS.store(now, Ordering::Relaxed);
                 let pairs = pair_candidates(&ranges, s, d.map_disp);
                 if !pairs.is_empty() {
                     last_pair_summary = format!(
