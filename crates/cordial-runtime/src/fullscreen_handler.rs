@@ -1102,7 +1102,7 @@ fn pair_candidates(
 /// pointer chasing in the loaded image: name string → typeinfo object
 /// (name pointer at +8) → vtable (typeinfo pointer at vtable+16). Validated
 /// by the vtable's first slot landing in an executable range.
-fn derive_gui_vtable(ranges: &[Range]) -> Option<usize> {
+fn derive_gui_vtable(ranges: &[Range]) -> Option<Vec<usize>> {
     // Typeinfo name pointers reference the whole mangled string, so anchor
     // on string starts (previous NUL) whose full text is the GuiService
     // type name — the substring alone would never match a stored pointer.
@@ -1140,10 +1140,15 @@ fn derive_gui_vtable(ranges: &[Range]) -> Option<usize> {
             }
         }
     }
-    if vtables.len() == 1 {
-        Some(vtables[0])
-    } else {
+    eprintln!(
+        "[fullscreen-handler] gui vtable candidates={} names={}",
+        vtables.len(),
+        name_vas.len()
+    );
+    if vtables.is_empty() {
         None
+    } else {
+        Some(vtables)
     }
 }
 
@@ -1222,7 +1227,14 @@ fn run_install() {
                 return None;
             }
             LAST_GETTER_MS.store(now, Ordering::Relaxed);
-            let instances = harvest_instances(&ranges, vt);
+            let mut instances: Vec<usize> = Vec::new();
+            for v in &vt {
+                for inst in harvest_instances(&ranges, *v) {
+                    if !instances.contains(&inst) {
+                        instances.push(inst);
+                    }
+                }
+            }
             type GetterFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
             let getter_fn: GetterFn = unsafe { std::mem::transmute(d.getter) };
             let mut mgrs: Vec<(usize, usize)> = Vec::new();
