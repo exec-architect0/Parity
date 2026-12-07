@@ -461,14 +461,17 @@ fn parse_impl_window(ranges: &[Range], cand_va: usize) -> Option<(usize, usize, 
     }
     let find_helper = find_helper?;
 
-    // Validate find helper: its first direct call (find_unique) must contain
-    // the hash magic within 0x400 bytes.
+    // Validate find helper: a direct call within its head (find_unique) must
+    // contain the hash magic within 0x400 bytes. Raw byte scanning also hits
+    // 0xE8 bytes inside other instructions' immediates (the shr in this
+    // prologue), so keep scanning until a call target actually validates
+    // rather than trusting the first 0xE8-shaped byte.
     let fu_range = ranges.iter().find(|r| r.contains(find_helper, 0x80))?;
     let fu_bytes = fu_range.slice();
     let fu_base = find_helper - fu_range.start;
     let mut ok = false;
     let mut k = fu_base;
-    while k + 5 <= fu_bytes.len() && k < fu_base + 0x80 {
+    while k + 5 <= fu_bytes.len() && k < fu_base + 0x80 && !ok {
         if fu_bytes[k] == 0xe8 {
             if let Some(d) = read_u32(fu_bytes, k + 1) {
                 let tgt = (find_helper + (k - fu_base) + 5).wrapping_add(d as i32 as usize);
@@ -478,7 +481,6 @@ fn parse_impl_window(ranges: &[Range], cand_va: usize) -> Option<(usize, usize, 
                     ok = memmem_range_window(b2, b2off, 0x400, &HASH_MAGIC.to_le_bytes());
                 }
             }
-            break;
         }
         k += 1;
     }
@@ -530,7 +532,7 @@ fn derive_insert(ranges: &[Range]) -> Option<usize> {
                     // Confirm alloc shape + element-count inc within 0x600.
                     let win = &bytes[at..at + 0x600];
                     let has_alloc = win.windows(5).any(|w| w == [0xbf, 0x28, 0, 0, 0]);
-                    let has_inc = win.windows(4).any(|w| w == [0x49, 0xff, 0x43, 0x18]);
+                    let has_inc = win.windows(4).any(|w| w == [0x48, 0xff, 0x43, 0x18]);
                     if has_alloc && has_inc {
                         entries.push(r.start + at);
                     }
@@ -549,10 +551,121 @@ fn derive_insert(ranges: &[Range]) -> Option<usize> {
     }
 }
 
+/// Derive the state byte's displacement from the property registration:
+/// the standalone `"Fullscreen"` name string, its lea xref in the
+/// registration block, and the tiny getter paired with it there
+/// (`call singleton; movzbl disp(%rax),%al; …; ret`). Unique or None.
+fn derive_state_disp(ranges: &[Range]) -> Option<u32> {
+    let mut name_vas = Vec::new();
+    for r in ranges.iter().filter(|r| r.file_backed) {
+        for hit in memmem_range(r, b"Fullscreen\0") {
+            let before_ok = hit == r.start || unsafe { *((hit - 1) as *const u8) } == 0;
+            if before_ok {
+                name_vas.push(hit);
+            }
+        }
+    }
+    if name_vas.len() != 1 {
+        return None;
+    }
+    let name_va = name_vas[0];
+    let mut disps = Vec::new();
+    for r in ranges.iter().filter(|r| r.exec && r.file_backed) {
+        let bytes = r.slice();
+        let mut from = 0usize;
+        while from < bytes.len() {
+            let p = unsafe { memchr(bytes.as_ptr().add(from) as *const c_void, 0x8d, bytes.len() - from) };
+            if p.is_null() {
+                break;
+            }
+            let at = p as usize - bytes.as_ptr() as usize;
+            from = at + 1;
+            if at < 1 || at + 6 > bytes.len() {
+                continue;
+            }
+            let rex = bytes[at - 1];
+            if rex != 0x48 && rex != 0x4c {
+                continue;
+            }
+            if bytes[at + 1] & 0xc7 != 0x05 {
+                continue;
+            }
+            let Some(disp) = read_u32(bytes, at + 2) else { continue };
+            let target = (r.start + at - 1).wrapping_add(7).wrapping_add(disp as i32 as usize);
+            if target != name_va {
+                continue;
+            }
+            // Registration xref found: the paired getter lea follows the
+            // name lea within the same call setup (name, type, getter,
+            // stack, call). Scan forward only a short window: neighbouring
+            // properties register immediately before/after with their own
+            // getters, and a symmetric window would collect theirs too.
+            let lo = at;
+            let hi = (at + 0x47).min(bytes.len().saturating_sub(6));
+            let mut k = lo + 7;
+            let mut paired: Option<u32> = None;
+            while k + 6 <= hi && paired.is_none() {
+                if (bytes[k] == 0x48 || bytes[k] == 0x4c)
+                    && bytes[k + 1] == 0x8d
+                    && bytes[k + 2] & 0xc7 == 0x05
+                {
+                    if let Some(d2) = read_u32(bytes, k + 3) {
+                        let g = (r.start + k).wrapping_add(7).wrapping_add(d2 as i32 as usize);
+                        if let Some(disp32) = tiny_getter_disp(ranges, g) {
+                            paired = Some(disp32);
+                        }
+                    }
+                }
+                k += 1;
+            }
+            if let Some(disp32) = paired {
+                disps.push(disp32);
+            }
+        }
+    }
+    disps.sort_unstable();
+    disps.dedup();
+    if disps.len() == 1 {
+        Some(disps[0])
+    } else {
+        None
+    }
+}
+
+/// If `va` is a tiny getter (`call …; movzbl disp32(%rax),%al; … ret` within
+/// the first 16 bytes), return its displacement.
+fn tiny_getter_disp(ranges: &[Range], va: usize) -> Option<u32> {
+    let r = ranges.iter().find(|r| r.contains(va, 20))?;
+    let b = r.slice();
+    let at = va - r.start;
+    let win = b.get(at..at + 20)?;
+    if !win[..10].contains(&0xe8) {
+        return None;
+    }
+    // movzbl disp32(%rax),%al = 8a 80 <disp32> somewhere in bytes 5..13,
+    // after the getter's call to the singleton accessor (a 4-byte prologue
+    // may precede that call).
+    let mut k = at + 4;
+    while k + 6 <= at + 16 && k + 6 <= b.len() {
+        if b[k] == 0x8a && b[k + 1] == 0x80 {
+            let disp = read_u32(b, k + 2)?;
+            // A ret (possibly after a pop) must follow shortly.
+            if b.get(k + 6..k + 10).is_some_and(|w| w.contains(&0xc3)) {
+                return Some(disp);
+            }
+            return None;
+        }
+        k += 1;
+    }
+    None
+}
+
 /// Locate the reflecting state-byte setter (optional; apply works without it).
-/// Shape: cmp %bl,disp(%rax) then mov %bl,same disp(%rax) within 24 bytes,
-/// entry fingerprint-matched. Returns 0 when not uniquely identified.
+/// The cmp/store displacement must equal the registration-derived state
+/// displacement — that equality is what picks this setter out of the family
+/// of lookalike bool setters sharing its prologue fingerprint.
 fn derive_setter(ranges: &[Range]) -> Option<usize> {
+    let want_disp = derive_state_disp(ranges)?;
     let mut entries = Vec::new();
     for r in ranges.iter().filter(|r| r.exec && r.file_backed) {
         let bytes = r.slice();
@@ -560,23 +673,15 @@ fn derive_setter(ranges: &[Range]) -> Option<usize> {
         while i + 6 <= bytes.len() {
             if bytes[i] == 0x38 && bytes[i + 1] == 0x98 {
                 if let Some(disp) = read_u32(bytes, i + 2) {
-                    // mov store within next 24 bytes with same disp
-                    let mut j = i + 6;
-                    while j + 6 <= bytes.len() && j < i + 30 {
-                        if bytes[j] == 0x88 && bytes[j + 1] == 0x98 && read_u32(bytes, j + 2) == Some(disp)
-                        {
-                            // Entry candidate: prologue ending within 0x80 before cmp.
-                            let from = i.saturating_sub(0x80);
-                            let mut at = from;
-                            while at + PRINT_SETTER.len() <= i + 8 {
-                                if fingerprint_at(bytes, at, PRINT_SETTER) {
-                                    entries.push(r.start + at);
-                                }
-                                at += 1;
+                    if disp == want_disp {
+                        let from = i.saturating_sub(0x80);
+                        let mut at = from;
+                        while at + PRINT_SETTER.len() <= i + 8 {
+                            if fingerprint_at(bytes, at, PRINT_SETTER) {
+                                entries.push(r.start + at);
                             }
-                            break;
+                            at += 1;
                         }
-                        j += 1;
                     }
                 }
             }
